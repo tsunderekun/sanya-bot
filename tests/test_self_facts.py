@@ -170,9 +170,11 @@ class SelfFactIntegrationTests(unittest.IsolatedAsyncioTestCase):
             self.assertIn("Не любит: кофе", " ".join(notes))
             self.assertIn("Терпеть не может: джаз", " ".join(notes))
             self.assertNotIn("Любит: джаз", " ".join(notes))
-            for chat, user in ((-1002, 42), (-1001, 43), (42, 42)):
+            for chat, user in ((-1002, 42), (-1001, 43)):
                 notes, _ = await db.run(_collect, user, chat, "Что я люблю?", True)
                 self.assertEqual(notes, [])
+            notes, _ = await db.run(_collect, 42, 42, "Что я люблю?", True)
+            self.assertIn("Лор о собеседнике", " ".join(notes))
             await db.run(Repository.clear_user_data, 42)
             self.assertEqual(await db.run(Repository.get_self_facts, -1001, 42), [])
             self.assertEqual(

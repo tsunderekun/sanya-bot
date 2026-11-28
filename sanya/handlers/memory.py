@@ -681,6 +681,8 @@ async def cmd_kentsummary(message: types.Message, bot: Bot, db: Database, llm: O
         await message.reply("Шуточные саммари об участниках отключены в режиме «сейф».")
         return
     raw_args = command_args(message)
+    if raw_args.casefold().startswith("за "):
+        raw_args = raw_args[3:].lstrip()
 
     target_id = None
     target_name = ""
@@ -1027,6 +1029,7 @@ def make_router() -> Router:
             "пояснизакентов",
             "ктотакой",
             "поясниза",
+            "поясни",
         ),
     )
     router.message.register(

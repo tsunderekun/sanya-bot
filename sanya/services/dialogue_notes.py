@@ -243,6 +243,16 @@ def _collect(
             lore_question = True
         elif ALIAS_PATTERN.search(text) or _TAG.search(text):
             lore_question = True
+    if include_kents and chat_id >= 0 and not any(
+        note.startswith("Лор о ") for note in notes
+    ):
+        profile = repo.get_user_profile(uid)
+        if profile and (
+            note := _person_note(
+                repo, profile, chat_id, uid, text, brief=True, about_author=True
+            )
+        ):
+            notes.insert(0, note)
     anchors = _anchors(text)
 
     def relevant(note):
