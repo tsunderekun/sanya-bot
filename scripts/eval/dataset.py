@@ -1,0 +1,231 @@
+"""Eval dataset: cases, loading, validation and per-case quality checks.
+
+The contract lives in ``scripts/eval/CONTRACT.md``. This module is stdlib-only
+and has no dependency on ``sanya/`` or Ollama.
+"""
+
+from __future__ import annotations
+
+import json
+import re
+from dataclasses import dataclass, field
+from functools import lru_cache
+from pathlib import Path
+from typing import Any
+
+DEFAULT_CASES_PATH = Path(__file__).with_name("cases.jsonl")
+
+VALID_MODES = frozenset({"chat", "detail", "code", "prompt"})
+VALID_CHAT_TYPES = frozenset({"private", "supergroup"})
+SETUP_KEYS = frozenset(
+    {"author_notes", "chat_lore", "safe_mode", "force_gpu_query"}
+)
+CASE_KEYS = frozenset(
+    {
+        "id",
+        "mode",
+        "chat_type",
+        "messages",
+        "expect",
+        "forbid",
+        "min_chars",
+        "max_chars",
+        "source",
+        "setup",
+    }
+)
+
+# Case patterns are written for humans, so they are always case-insensitive and
+# multiline: ``^`` / ``$`` then anchor a line of the answer, not the whole answer.
+REGEX_FLAGS = re.IGNORECASE | re.MULTILINE
+
+
+@dataclass(frozen=True)
+class Case:
+    id: str
+    mode: str  # chat | detail | code | prompt
+    chat_type: str  # private | supergroup
+    messages: tuple[str, ...]  # user replies; the last one is current
+    expect: tuple[str, ...] = ()  # regexes that must match
+    forbid: tuple[str, ...] = ()  # regexes that must not match
+    min_chars: int | None = None
+    max_chars: int | None = None
+    source: str = ""  # ROADMAP/test reference
+    setup: dict[str, Any] = field(default_factory=dict)
+
+
+@lru_cache(maxsize=1024)
+def _compile(pattern: str) -> re.Pattern[str]:
+    return re.compile(pattern, REGEX_FLAGS)
+
+
+def _where(path: Path, line_no: int) -> str:
+    return f"{path.name}:{line_no}"
+
+
+def _as_text_tuple(value: Any, *, key: str, where: str) -> tuple[str, ...]:
+    if isinstance(value, str) or not isinstance(value, (list, tuple)):
+        raise ValueError(f"{where}: '{key}' must be a JSON array of strings")
+    for index, item in enumerate(value):
+        if not isinstance(item, str):
+            raise ValueError(f"{where}: '{key}[{index}]' must be a string")
+    return tuple(value)
+
+
+def load_cases(path: Path) -> list[Case]:
+    """Read a JSONL dataset. Malformed lines raise ``ValueError`` with location."""
+    path = Path(path)
+    cases: list[Case] = []
+    with path.open("r", encoding="utf-8") as stream:
+        for line_no, line in enumerate(stream, 1):
+            if not line.strip():
+                continue
+            where = _where(path, line_no)
+            try:
+                raw = json.loads(line)
+            except json.JSONDecodeError as exc:
+                raise ValueError(f"{where}: invalid JSON: {exc.msg}") from exc
+            if not isinstance(raw, dict):
+                raise ValueError(f"{where}: case must be a JSON object")
+            unknown = sorted(set(raw) - CASE_KEYS)
+            if unknown:
+                raise ValueError(f"{where}: unknown field(s): {', '.join(unknown)}")
+            for key in ("id", "mode", "chat_type"):
+                if not isinstance(raw.get(key), str):
+                    raise ValueError(f"{where}: '{key}' must be a string")
+            if "messages" not in raw:
+                raise ValueError(f"{where}: 'messages' is required")
+            setup = raw.get("setup") or {}
+            if not isinstance(setup, dict):
+                raise ValueError(f"{where}: 'setup' must be a JSON object")
+            cases.append(
+                Case(
+                    id=raw["id"],
+                    mode=raw["mode"],
+                    chat_type=raw["chat_type"],
+                    messages=_as_text_tuple(
+                        raw["messages"], key="messages", where=where
+                    ),
+                    expect=_as_text_tuple(
+                        raw.get("expect") or (), key="expect", where=where
+                    ),
+                    forbid=_as_text_tuple(
+                        raw.get("forbid") or (), key="forbid", where=where
+                    ),
+                    min_chars=raw.get("min_chars"),
+                    max_chars=raw.get("max_chars"),
+                    source=raw.get("source") or "",
+                    setup=setup,
+                )
+            )
+    return cases
+
+
+def _check_optional_length(case: Case, key: str, errors: list[str]) -> None:
+    value = getattr(case, key)
+    if value is None:
+        return
+    if isinstance(value, bool) or not isinstance(value, int):
+        errors.append(f"case {case.id}: '{key}' must be an integer or null")
+    elif value < 0:
+        errors.append(f"case {case.id}: '{key}' must be non-negative")
+
+
+def _check_patterns(case: Case, key: str, errors: list[str]) -> None:
+    patterns = getattr(case, key)
+    if not isinstance(patterns, (list, tuple)):
+        errors.append(f"case {case.id}: '{key}' must be a list of regexes")
+        return
+    for pattern in patterns:
+        if not isinstance(pattern, str) or not pattern.strip():
+            errors.append(f"case {case.id}: '{key}' contains an empty pattern")
+            continue
+        try:
+            _compile(pattern)
+        except re.error as exc:
+            errors.append(f"case {case.id}: '{key}' regex {pattern!r} does not compile: {exc}")
+
+
+def validate_cases(cases: list[Case]) -> list[str]:
+    """Return a list of human-readable problems; an empty list means valid."""
+    errors: list[str] = []
+    seen: set[str] = set()
+    for case in cases:
+        case_id = case.id.strip() if isinstance(case.id, str) else ""
+        if not case_id:
+            errors.append(f"case {case.id!r}: id must be non-empty")
+        elif case_id in seen:
+            errors.append(f"case {case_id}: duplicate id")
+        else:
+            seen.add(case_id)
+
+        if case.mode not in VALID_MODES:
+            errors.append(
+                f"case {case_id}: mode {case.mode!r} is not one of "
+                f"{', '.join(sorted(VALID_MODES))}"
+            )
+        if case.chat_type not in VALID_CHAT_TYPES:
+            errors.append(
+                f"case {case_id}: chat_type {case.chat_type!r} is not one of "
+                f"{', '.join(sorted(VALID_CHAT_TYPES))}"
+            )
+
+        if not isinstance(case.messages, (list, tuple)) or not case.messages:
+            errors.append(f"case {case_id}: messages must not be empty")
+        else:
+            for index, message in enumerate(case.messages):
+                if not isinstance(message, str) or not message.strip():
+                    errors.append(
+                        f"case {case_id}: messages[{index}] must be a non-empty string"
+                    )
+
+        if not isinstance(case.source, str):
+            errors.append(f"case {case_id}: source must be a string")
+
+        if not isinstance(case.setup, dict):
+            errors.append(f"case {case_id}: setup must be a dict")
+        else:
+            unknown = sorted(set(case.setup) - SETUP_KEYS)
+            if unknown:
+                errors.append(
+                    f"case {case_id}: unknown setup key(s): {', '.join(unknown)}"
+                )
+            for key in ("author_notes", "chat_lore", "force_gpu_query"):
+                if key in case.setup and not isinstance(case.setup[key], str):
+                    errors.append(f"case {case_id}: setup.{key} must be a string")
+            if "safe_mode" in case.setup and not isinstance(
+                case.setup["safe_mode"], bool
+            ):
+                errors.append(f"case {case_id}: setup.safe_mode must be a bool")
+
+        _check_patterns(case, "expect", errors)
+        _check_patterns(case, "forbid", errors)
+        _check_optional_length(case, "min_chars", errors)
+        _check_optional_length(case, "max_chars", errors)
+        if (
+            isinstance(case.min_chars, int)
+            and not isinstance(case.min_chars, bool)
+            and isinstance(case.max_chars, int)
+            and not isinstance(case.max_chars, bool)
+            and case.min_chars > case.max_chars
+        ):
+            errors.append(f"case {case_id}: min_chars is greater than max_chars")
+    return errors
+
+
+def evaluate_case(case: Case, text: str) -> dict:
+    """Score one delivered answer against the case expectations."""
+    expect_failed = [
+        pattern for pattern in case.expect if not _compile(pattern).search(text)
+    ]
+    forbid_hit = [pattern for pattern in case.forbid if _compile(pattern).search(text)]
+    length = len(text)
+    length_ok = (case.min_chars is None or length >= case.min_chars) and (
+        case.max_chars is None or length <= case.max_chars
+    )
+    return {
+        "passed": not expect_failed and not forbid_hit and length_ok,
+        "expect_failed": expect_failed,
+        "forbid_hit": forbid_hit,
+        "length_ok": length_ok,
+    }

@@ -1,0 +1,283 @@
+import json
+from pathlib import Path
+
+import pytest
+
+from scripts.eval.dataset import (
+    DEFAULT_CASES_PATH,
+    Case,
+    evaluate_case,
+    load_cases,
+    validate_cases,
+)
+
+
+def _case(**overrides):
+    values = {
+        "id": "sample",
+        "mode": "chat",
+        "chat_type": "private",
+        "messages": ("привет",),
+    }
+    values.update(overrides)
+    return Case(**values)
+
+
+def test_real_dataset_loads_and_validates():
+    cases = load_cases(DEFAULT_CASES_PATH)
+
+    assert len(cases) >= 15
+    assert len({case.id for case in cases}) == len(cases)
+    assert validate_cases(cases) == []
+    assert all(case.source.strip() for case in cases)
+    assert {case.mode for case in cases} <= {"chat", "detail", "code", "prompt"}
+    assert {"chat", "detail"} <= {case.mode for case in cases}
+    assert {case.chat_type for case in cases} == {"private", "supergroup"}
+
+
+def test_real_dataset_avoids_slash_commands():
+    for case in load_cases(DEFAULT_CASES_PATH):
+        assert not case.messages[-1].lstrip().startswith("/"), case.id
+
+
+def test_real_dataset_rules_catch_samples():
+    cases = {case.id: case for case in load_cases(DEFAULT_CASES_PATH)}
+
+    joke = evaluate_case(
+        cases["joke_printer_no_diagnostics"],
+        "Твои принтеры — перфекционисты в области белых пятен",
+    )
+    assert joke["passed"] is True
+
+    advice = evaluate_case(
+        cases["joke_printer_no_diagnostics"],
+        "Проверь уровень чернил и переустанови драйвер",
+    )
+    assert advice["passed"] is False
+
+    gpu = evaluate_case(
+        cases["gpu_review_rtx3070_plain"],
+        "RTX 3070 тянет 1080p на высоких, 8 ГБ VRAM хватает",
+    )
+    assert gpu["passed"] is True
+    old_style = evaluate_case(
+        cases["gpu_review_rtx3070_plain"],
+        "**Игры:** тянет\n**Ограничения:** 8 ГБ\n**Работа:** ок",
+    )
+    assert old_style["passed"] is False
+    assert old_style["forbid_hit"]
+
+    kent = evaluate_case(
+        cases["kent_unknown_monitor_no_guess"],
+        "Он собирался забрать моник, модель не знаю",
+    )
+    assert kent["passed"] is True
+    invented = evaluate_case(
+        cases["kent_unknown_monitor_no_guess"],
+        "У него IPS на 27 дюймов и 144 Гц",
+    )
+    assert invented["passed"] is False
+    assert invented["forbid_hit"]
+
+
+def test_evaluate_case_reports_all_channels():
+    case = Case(
+        id="channels",
+        mode="chat",
+        chat_type="private",
+        messages=("hi",),
+        expect=("привет",),
+        forbid=("пока",),
+        min_chars=8,
+        max_chars=20,
+    )
+
+    ok = evaluate_case(case, "Привет, кент")
+    assert ok == {
+        "passed": True,
+        "expect_failed": [],
+        "forbid_hit": [],
+        "length_ok": True,
+    }
+
+    forbidden = evaluate_case(case, "Привет, но пока")
+    assert forbidden["passed"] is False
+    assert forbidden["expect_failed"] == []
+    assert forbidden["forbid_hit"] == ["пока"]
+
+    missing = evaluate_case(case, "Здравствуй, кент")
+    assert missing["passed"] is False
+    assert missing["expect_failed"] == ["привет"]
+
+    too_short = evaluate_case(case, "Привет")
+    assert too_short["length_ok"] is False
+    assert too_short["passed"] is False
+
+
+def test_evaluate_case_length_bounds_are_inclusive():
+    case = Case(
+        id="bounds",
+        mode="chat",
+        chat_type="private",
+        messages=("hi",),
+        min_chars=3,
+        max_chars=5,
+    )
+
+    assert evaluate_case(case, "abc")["length_ok"] is True
+    assert evaluate_case(case, "abcde")["length_ok"] is True
+    assert evaluate_case(case, "ab")["length_ok"] is False
+    assert evaluate_case(case, "abcdef")["length_ok"] is False
+
+
+def test_evaluate_case_is_case_insensitive_and_multiline():
+    case = Case(
+        id="flags",
+        mode="chat",
+        chat_type="private",
+        messages=("hi",),
+        expect=("^привет",),
+        forbid=("^итог",),
+    )
+
+    assert evaluate_case(case, "Привет\nвсё норм")["passed"] is True
+    assert evaluate_case(case, "Привет\nИтог: всё норм")["passed"] is False
+
+
+def test_validation_catches_identity_problems():
+    cases = [
+        _case(id=""),
+        _case(id="dup"),
+        _case(id="dup"),
+        _case(id="bad-mode", mode="voice"),
+        _case(id="bad-chat", chat_type="group"),
+        _case(id="no-messages", messages=()),
+        _case(id="blank-message", messages=("ок", "   ")),
+    ]
+
+    errors = validate_cases(cases)
+
+    assert any("id must be non-empty" in error for error in errors)
+    assert any("duplicate id" in error for error in errors)
+    assert any("mode 'voice'" in error for error in errors)
+    assert any("chat_type 'group'" in error for error in errors)
+    assert any("messages must not be empty" in error for error in errors)
+    assert any("messages[1] must be a non-empty string" in error for error in errors)
+
+
+def test_validation_catches_regex_length_and_setup_problems():
+    cases = [
+        _case(id="bad-expect", expect=("(",)),
+        _case(id="bad-forbid", forbid=("[abc",)),
+        _case(id="empty-pattern", expect=("",)),
+        _case(id="negative-min", min_chars=-1),
+        _case(id="bad-max-type", max_chars="10"),
+        _case(id="inverted", min_chars=10, max_chars=5),
+        _case(id="bad-setup", setup={"voice": True}),
+        _case(id="bad-notes", setup={"author_notes": 5}),
+        _case(id="bad-safe", setup={"safe_mode": "yes"}),
+        _case(id="bad-gpu", setup={"force_gpu_query": 5}),
+        _case(id="bad-source", source=5),
+    ]
+
+    errors = validate_cases(cases)
+
+    assert any("regex" in error and "does not compile" in error for error in errors)
+    assert any("empty pattern" in error for error in errors)
+    assert any("'min_chars' must be non-negative" in error for error in errors)
+    assert any("'max_chars' must be an integer" in error for error in errors)
+    assert any("min_chars is greater than max_chars" in error for error in errors)
+    assert any("unknown setup key" in error for error in errors)
+    assert any("setup.author_notes must be a string" in error for error in errors)
+    assert any("setup.safe_mode must be a bool" in error for error in errors)
+    assert any("setup.force_gpu_query must be a string" in error for error in errors)
+    assert any("source must be a string" in error for error in errors)
+
+
+def test_valid_case_has_no_errors():
+    case = _case(
+        expect=("привет",),
+        forbid=("пока",),
+        min_chars=1,
+        max_chars=100,
+        source="tests/sample.py:1",
+        setup={"author_notes": "Играет в шахматы", "safe_mode": True},
+    )
+    assert validate_cases([case]) == []
+
+
+def test_load_cases_skips_blank_lines_and_normalizes(tmp_path: Path):
+    path = tmp_path / "cases.jsonl"
+    payload = {
+        "id": "one",
+        "mode": "chat",
+        "chat_type": "private",
+        "messages": ["привет"],
+    }
+    path.write_text(
+        "\n" + json.dumps(payload, ensure_ascii=False) + "\n\n", encoding="utf-8"
+    )
+
+    cases = load_cases(path)
+
+    assert len(cases) == 1
+    assert cases[0].messages == ("привет",)
+    assert cases[0].expect == ()
+    assert cases[0].forbid == ()
+    assert cases[0].min_chars is None
+    assert cases[0].max_chars is None
+    assert cases[0].source == ""
+    assert cases[0].setup == {}
+
+
+def test_load_cases_rejects_invalid_json(tmp_path: Path):
+    path = tmp_path / "cases.jsonl"
+    path.write_text("{not json\n", encoding="utf-8")
+
+    with pytest.raises(ValueError, match="invalid JSON"):
+        load_cases(path)
+
+
+def test_load_cases_rejects_non_object(tmp_path: Path):
+    path = tmp_path / "cases.jsonl"
+    path.write_text("[1, 2]\n", encoding="utf-8")
+
+    with pytest.raises(ValueError, match="must be a JSON object"):
+        load_cases(path)
+
+
+def test_load_cases_rejects_unknown_field(tmp_path: Path):
+    path = tmp_path / "cases.jsonl"
+    payload = {
+        "id": "one",
+        "mode": "chat",
+        "chat_type": "private",
+        "messages": ["привет"],
+        "unknown": True,
+    }
+    path.write_text(json.dumps(payload) + "\n", encoding="utf-8")
+
+    with pytest.raises(ValueError, match="unknown field"):
+        load_cases(path)
+
+
+def test_load_cases_rejects_bad_message_type(tmp_path: Path):
+    path = tmp_path / "cases.jsonl"
+    payload = {
+        "id": "one",
+        "mode": "chat",
+        "chat_type": "private",
+        "messages": "привет",
+    }
+    path.write_text(json.dumps(payload) + "\n", encoding="utf-8")
+
+    with pytest.raises(ValueError, match="must be a JSON array"):
+        load_cases(path)
+
+
+def test_load_cases_reports_line_number(tmp_path: Path):
+    path = tmp_path / "cases.jsonl"
+    path.write_text("\n{bad}\n", encoding="utf-8")
+
+    with pytest.raises(ValueError, match=r"cases\.jsonl:2"):
+        load_cases(path)

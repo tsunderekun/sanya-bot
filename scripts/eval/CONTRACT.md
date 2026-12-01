@@ -1,0 +1,150 @@
+# Eval MVP contract
+
+Цель: воспроизводимый прогон полного пайплайна бота на локальной Ollama, разбор кейсов и сравнение двух прогонов.
+
+## Владение файлами
+
+- `scripts/eval/dataset.py`, `scripts/eval/cases.jsonl`, `tests/test_eval_dataset.py` — агент датасета.
+- `scripts/eval/runner.py`, `tests/test_eval_runner.py` — агент раннера.
+- `scripts/eval/stats.py`, `scripts/eval/report.py`, `tests/test_eval_stats.py` — агент метрик.
+- `scripts/eval/cli.py`, `scripts/eval/README.md` — интегрирует main после возврата агентов.
+- `scripts/__init__.py`, `scripts/eval/__init__.py` — уже созданы, не менять.
+
+Никто не трогает файлы другого агента и рантайм `sanya/`. Раннер использует собственный `EvalLLM`, а не правит `sanya/llm.py`.
+
+## Кейс
+
+```python
+@dataclass(frozen=True)
+class Case:
+    id: str
+    mode: str                 # chat | detail | code | prompt
+    chat_type: str            # private | supergroup
+    messages: tuple[str, ...] # реплики пользователя; последняя — текущая
+    expect: tuple[str, ...] = ()     # regex, которые должны совпасть
+    forbid: tuple[str, ...] = ()     # regex, которые не должны совпасть
+    min_chars: int | None = None
+    max_chars: int | None = None
+    source: str = ""          # ссылка на ROADMAP/тест
+    setup: dict[str, Any] = field(default_factory=dict)
+```
+
+`setup` (все ключи опциональны): `author_notes: str`, `chat_lore: str`, `safe_mode: bool`, `force_gpu_query: str`.
+
+```python
+def load_cases(path: Path) -> list[Case]
+def validate_cases(cases: list[Case]) -> list[str]
+def evaluate_case(case: Case, text: str) -> dict
+```
+
+`evaluate_case` возвращает:
+```python
+{"passed": bool, "expect_failed": list[str], "forbid_hit": list[str], "length_ok": bool}
+```
+
+JSONL: один объект на строку. `id` уникален, `messages` непустой, regex компилируются. `mode` — одно из четырёх значений.
+
+## Раннер
+
+```python
+@dataclass
+class RunConfig:
+    model: str = "sanya-huihui:latest"
+    base_url: str = "http://127.0.0.1:11434"
+    seeds: tuple[int, ...] = (42,)
+    think: bool = False
+    timeout: float = 180.0
+
+class EvalLLM:
+    async def generate(
+        self,
+        messages,
+        is_detailed_request: bool = False,
+        is_coding_request: bool = False,
+        *,
+        complete: bool = False,
+        system_prompt: str = ...,
+        short_answer: bool = False,
+    ) -> str: ...
+```
+
+`EvalLLM` ходит в `{base_url}/api/chat`, повторяет выбор `num_predict`/`temperature` из `sanya/llm.py`, добавляет `seed`, `think`, `num_ctx`, `top_p`, `repeat_penalty`, `repeat_last_n`. Пишет в `self.calls` список словарей: `prompt_eval_count`, `eval_count`, `done_reason`, `latency_ms`, `seed`, `options`.
+
+```python
+async def run_case(case: Case, config: RunConfig, seed: int) -> dict
+async def run_cases(cases: list[Case], config: RunConfig) -> dict
+```
+
+`run_case` использует настоящий `process_chat_message` с временной SQLite, фейковым `Bot` и `Message`, а `send_burst_messages` подменяет, чтобы поймать отправленный текст. Возвращает:
+```python
+{
+  "id": str,
+  "seed": int,
+  "status": "ok" | "empty" | "error" | "timeout" | "overbudget",
+  "text": str,
+  "latency_ms": int,
+  "retries": int,          # число повторных вызовов LLM
+  "quality": {...},        # evaluate_case
+  "llm_calls": [...],
+  "error": str | None,
+}
+```
+
+`run_cases` возвращает:
+```python
+{
+  "manifest": {
+    "created_at", "git_sha", "prompts_sha256", "model", "base_url",
+    "seeds", "think", "dataset_path", "dataset_sha256", "python", "platform"
+  },
+  "cases": [...],
+  "summary": {
+    "total", "evaluated", "coverage", "passed", "quality",
+    "statuses": {"ok": n, "empty": n, ...}
+  }
+}
+```
+
+`quality = passed / evaluated` при `evaluated > 0`, иначе `0.0`. `coverage = evaluated / total`.
+
+## Метрики
+
+```python
+def mcnemar_exact(baseline: list[bool], candidate: list[bool]) -> dict
+def paired_bootstrap_ci(
+    baseline: list[float], candidate: list[float], *, n_boot: int = 10000, seed: int = 42
+) -> dict
+def compare_reports(baseline: dict, candidate: dict) -> dict
+```
+
+`compare_reports` сопоставляет `(id, seed)`, берёт только пары, где у обоих `status == "ok"`.
+Возвращает:
+```python
+{
+  "comparable": bool,
+  "reason": str | None,
+  "pairs": int,
+  "wins": int,
+  "losses": int,
+  "ties": int,
+  "mcnemar_p": float | None,
+  "mean_delta": float | None,
+  "ci_low": float | None,
+  "ci_high": float | None,
+}
+```
+
+Только stdlib (`random`, `math`, `collections`), без numpy/scipy.
+
+## Отчёт
+
+```python
+def render_markdown(report: dict) -> str
+def compare_markdown(comparison: dict) -> str
+```
+
+Первый — манифест, summary, статусы, таблица кейсов. Второй — paired-сравнение.
+
+## Тесты
+
+Без Ollama и сети: `httpx.MockTransport` для `EvalLLM` или фейковый `llm.generate` для `run_case`. Быстрые, детерминированные.

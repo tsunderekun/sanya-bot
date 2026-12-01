@@ -1,0 +1,578 @@
+"""Isolated runner for the eval MVP.
+
+Every case runs the real ``process_chat_message`` pipeline against a throw-away
+SQLite database and an ``EvalLLM`` that talks to Ollama over plain HTTP. Nothing
+in ``sanya/`` is modified; the runner only patches Telegram delivery and network
+side channels so a run is deterministic and offline except for the LLM itself.
+"""
+
+from __future__ import annotations
+
+import asyncio
+import hashlib
+import platform
+import random
+import subprocess
+import sys
+import tempfile
+from dataclasses import dataclass
+from datetime import datetime, timezone
+from pathlib import Path
+from time import monotonic
+from types import SimpleNamespace
+from typing import TYPE_CHECKING, Any
+from unittest.mock import AsyncMock, patch
+
+import httpx
+
+from sanya.config import NUM_PREDICT_CHAT, NUM_PREDICT_THINK
+from sanya.database import Database
+from sanya.llm import isolate_thinking
+from sanya.memory import TOKEN_TARGET, fit_prompt
+from sanya.prompts import SYSTEM_PROMPT
+from sanya.repository import Repository
+from sanya.services.chat import process_chat_message
+from sanya.services.search import SearchEvidence
+
+if TYPE_CHECKING:
+    from scripts.eval.dataset import Case
+
+REPO_ROOT = Path(__file__).resolve().parents[2]
+PROMPTS_PATH = REPO_ROOT / "sanya" / "prompts.py"
+
+AUTHOR_ID = 42
+AUTHOR_USERNAME = "eval_user"
+PRIVATE_CHAT_ID = AUTHOR_ID
+# The main lore chat, so schema.initialize seeds the baseline chat lore too.
+SUPERGROUP_CHAT_ID = -1003672879438
+BOT_ID = 9_000_000_001
+BOT_USERNAME = "sanya_eval_bot"
+
+STATUSES = ("ok", "empty", "error", "timeout", "overbudget")
+
+_BUDGET_REPLY = "Запрос целиком не влезает\nКинь его частями тогда"
+
+
+@dataclass
+class RunConfig:
+    model: str = "sanya-huihui:latest"
+    base_url: str = "http://127.0.0.1:11434"
+    seeds: tuple[int, ...] = (42,)
+    think: bool = False
+    timeout: float = 180.0
+
+
+@dataclass
+class _CallRecord:
+    """Mutable carrier, converted to a plain dict when appended."""
+
+    prompt_eval_count: int = 0
+    eval_count: int = 0
+    done_reason: str = ""
+    latency_ms: int = 0
+    seed: int = 0
+    options: dict[str, Any] | None = None
+    error: str | None = None
+
+    def as_dict(self) -> dict[str, Any]:
+        record = {
+            "prompt_eval_count": self.prompt_eval_count,
+            "eval_count": self.eval_count,
+            "done_reason": self.done_reason,
+            "latency_ms": self.latency_ms,
+            "seed": self.seed,
+            "options": dict(self.options or {}),
+        }
+        if self.error:
+            record["error"] = self.error
+        return record
+
+
+class EvalLLM:
+    """Minimal Ollama client that mirrors ``sanya.llm.Ollama.generate`` options.
+
+    Differences from the runtime client, on purpose:
+    * endpoint and model come from ``RunConfig`` rather than ``sanya.config``;
+    * ``seed`` and ``think`` are pinned by the eval run;
+    * HTTP failures are recorded in ``self.calls`` and re-raised so the runner
+      can classify a case as ``error``/``timeout`` instead of silently logging.
+    """
+
+    def __init__(
+        self,
+        *,
+        model: str = "sanya-huihui:latest",
+        base_url: str = "http://127.0.0.1:11434",
+        seed: int = 42,
+        think: bool = False,
+        timeout: float = 180.0,
+        client: httpx.AsyncClient | None = None,
+    ):
+        self.model = model
+        self.base_url = base_url.rstrip("/")
+        self.endpoint = f"{self.base_url}/api/chat"
+        self.seed = seed
+        self.think = think
+        self.timeout = timeout
+        self.calls: list[dict[str, Any]] = []
+        self.overbudget = False
+        self._owns_client = client is None
+        self._client = client or httpx.AsyncClient()
+        self._lock = asyncio.Lock()
+
+    async def aclose(self) -> None:
+        if self._owns_client:
+            await self._client.aclose()
+
+    async def __aenter__(self) -> EvalLLM:
+        return self
+
+    async def __aexit__(self, *_exc_info) -> None:
+        await self.aclose()
+
+    @staticmethod
+    def _budget(
+        is_detailed_request: bool, is_coding_request: bool, short_answer: bool
+    ) -> tuple[int, int, float]:
+        """Same num_predict/temperature choice as sanya.llm.Ollama.generate."""
+        if is_coding_request:
+            on, off, temperature = 4500, 3500, 0.60
+        elif is_detailed_request:
+            on, off, temperature = 3200, 2400, 0.70
+        else:
+            on, off, temperature = NUM_PREDICT_THINK, NUM_PREDICT_CHAT, 0.75
+        if short_answer:
+            off = 420
+        return on, off, temperature
+
+    def _options(self, *, think: bool, num_predict: int, temperature: float) -> dict:
+        return {
+            "num_ctx": 16384,
+            "num_predict": num_predict,
+            "temperature": temperature,
+            "top_p": 0.90,
+            "repeat_penalty": 1.20,
+            "repeat_last_n": 160,
+            "seed": self.seed,
+        }
+
+    async def _post(self, payload: dict, timeout: float) -> tuple[str, str]:
+        record = _CallRecord(seed=self.seed, options=payload["options"])
+        started = monotonic()
+        try:
+            response = await self._client.post(
+                self.endpoint, json=payload, timeout=timeout
+            )
+            response.raise_for_status()
+            data = response.json()
+        except Exception as exc:
+            record.latency_ms = int((monotonic() - started) * 1000)
+            record.error = f"{type(exc).__name__}: {exc}"
+            self.calls.append(record.as_dict())
+            raise
+
+        record.latency_ms = int((monotonic() - started) * 1000)
+        record.prompt_eval_count = data.get("prompt_eval_count") or 0
+        record.eval_count = data.get("eval_count") or 0
+        record.done_reason = data.get("done_reason") or ""
+        self.calls.append(record.as_dict())
+
+        message = data["message"]
+        content, _inline = isolate_thinking(message.get("content") or "")
+        return content, record.done_reason
+
+    async def generate(
+        self,
+        messages: list[dict],
+        is_detailed_request: bool = False,
+        is_coding_request: bool = False,
+        *,
+        complete: bool = False,
+        system_prompt: str = SYSTEM_PROMPT,
+        short_answer: bool = False,
+    ) -> str:
+        try:
+            context = fit_prompt(
+                {"role": "system", "content": system_prompt}, messages
+            )
+        except ValueError:
+            self.overbudget = True
+            return _BUDGET_REPLY
+
+        on, off, temperature = self._budget(
+            is_detailed_request, is_coding_request, short_answer
+        )
+        thinking = (True, False) if self.think and not short_answer else (False,)
+
+        async with self._lock:
+            for think in thinking:
+                content, reason = await self._post(
+                    {
+                        "model": self.model,
+                        "messages": context,
+                        "stream": False,
+                        "think": think,
+                        "options": self._options(
+                            think=think,
+                            num_predict=on if think else off,
+                            temperature=temperature,
+                        ),
+                    },
+                    timeout=self.timeout,
+                )
+                if content:
+                    return "" if complete and reason == "length" else content
+        return ""
+
+
+def _chat_id(case: Case) -> int:
+    if getattr(case, "chat_type", "private") == "private":
+        return PRIVATE_CHAT_ID
+    return SUPERGROUP_CHAT_ID
+
+
+def _incoming_text(case: Case) -> str:
+    text = case.messages[-1] if case.messages else ""
+    if getattr(case, "chat_type", "private") == "private":
+        return text
+    # A supergroup bot only answers when addressed.
+    return f"@{BOT_USERNAME} {text}"
+
+
+def _build_message(case: Case, chat_id: int) -> SimpleNamespace:
+    chat_type = getattr(case, "chat_type", "private")
+    return SimpleNamespace(
+        message_id=max(1, len(case.messages)),
+        from_user=SimpleNamespace(
+            id=AUTHOR_ID,
+            username=AUTHOR_USERNAME,
+            first_name="Eval",
+            is_bot=False,
+        ),
+        chat=SimpleNamespace(id=chat_id, type=chat_type, title="Eval chat"),
+        text=_incoming_text(case),
+        caption=None,
+        photo=None,
+        sticker=None,
+        reply_to_message=None,
+        reply=AsyncMock(),
+        answer=AsyncMock(),
+        react=AsyncMock(),
+    )
+
+
+def _build_bot() -> SimpleNamespace:
+    return SimpleNamespace(
+        get_me=AsyncMock(
+            return_value=SimpleNamespace(id=BOT_ID, username=BOT_USERNAME)
+        ),
+        send_chat_action=AsyncMock(),
+        send_message=AsyncMock(return_value=SimpleNamespace(message_id=1_000_000)),
+    )
+
+
+async def _seed(db: Database, case: Case, chat_id: int) -> None:
+    setup = dict(case.setup or {})
+
+    await db.run(
+        Repository.set_persona_notes,
+        AUTHOR_ID,
+        str(setup.get("author_notes") or ""),
+        AUTHOR_USERNAME,
+        "Eval",
+    )
+
+    lore = str(setup.get("chat_lore") or "").strip()
+    if lore:
+        await db.run(Repository.set_chat_lore, chat_id, "Eval chat", lore)
+
+    mode = "safe" if setup.get("safe_mode") else "normal"
+    await db.run(Repository.set_chat_reply_mode, chat_id, mode)
+
+    # initialize() seeds base kents on a fresh DB; restore is a cheap safety net
+    # for layouts created before the lore tables existed.
+    if not await db.run(Repository.get_all_kents):
+        await db.run(Repository.restore_initial_kents)
+
+    reply_to = None
+    for index, text in enumerate(case.messages[:-1], start=1):
+        await db.run(
+            Repository.save_message,
+            chat_id,
+            index,
+            reply_to,
+            AUTHOR_ID,
+            AUTHOR_USERNAME,
+            "user",
+            text,
+        )
+
+
+class _SentCapture:
+    """Stand-in for ``send_burst_messages`` that records what the bot sent."""
+
+    def __init__(self) -> None:
+        self.texts: list[str] = []
+
+    async def __call__(
+        self,
+        _bot: Any,
+        _chat_id: int,
+        _reply_to: int,
+        text: str,
+        is_detailed: bool = False,
+        **_kw: Any,
+    ) -> list[int]:
+        self.texts.append(text)
+        return [1_000_000 + len(self.texts)]
+
+
+def _evaluate_case(case: Case, text: str) -> dict:
+    """Lazy link to the dataset agent's evaluator.
+
+    Imported lazily because ``scripts/eval/dataset.py`` is owned by another
+    agent; a missing module must fail with an explicit message, not an
+    unrelated ImportError deep inside a run.
+    """
+    try:
+        from scripts.eval.dataset import evaluate_case
+    except ImportError as exc:  # pragma: no cover - exercised via tests
+        raise RuntimeError(
+            "scripts.eval.dataset is not available: the eval runner needs "
+            "Case/evaluate_case from scripts/eval/dataset.py"
+        ) from exc
+    return evaluate_case(case, text)
+
+
+def _quality_stub(case: Case) -> dict:
+    return {
+        "passed": False,
+        "expect_failed": list(getattr(case, "expect", ()) or ()),
+        "forbid_hit": [],
+        "length_ok": False,
+    }
+
+
+def _is_overbudget(llm: Any, calls: list[dict]) -> bool:
+    if getattr(llm, "overbudget", False):
+        return True
+    for call in calls:
+        try:
+            count = int(call.get("prompt_eval_count") or 0)
+        except (TypeError, ValueError):
+            count = 0
+        if count > TOKEN_TARGET:
+            return True
+    return False
+
+
+async def run_case(
+    case: Case, config: RunConfig, seed: int, *, llm: Any | None = None
+) -> dict:
+    """Run one case end to end. Never raises; failures become ``status: error``."""
+    random.seed(seed)
+    started = monotonic()
+    chat_id = _chat_id(case)
+
+    owns_llm = llm is None
+
+    capture = _SentCapture()
+    status = "ok"
+    error: str | None = None
+
+    try:
+        if owns_llm:
+            llm = EvalLLM(
+                model=config.model,
+                base_url=config.base_url,
+                seed=seed,
+                think=config.think,
+                timeout=config.timeout,
+            )
+        with tempfile.TemporaryDirectory(prefix="sanya-eval-") as root:
+            async with Database(Path(root) / "eval.db") as db:
+                await _seed(db, case, chat_id)
+                message = _build_message(case, chat_id)
+                bot = _build_bot()
+                force_gpu = str((case.setup or {}).get("force_gpu_query") or "")
+                extra = {"force_gpu_query": force_gpu} if force_gpu else {}
+                with (
+                    patch(
+                        "sanya.services.chat.send_burst_messages",
+                        capture,
+                    ),
+                    patch("sanya.services.chat.keep_typing", AsyncMock()),
+                    # Eval runs are offline and deterministic: no SearXNG/DuckDuckGo,
+                    # image search or Booru fetches, even for "unknown price" cases.
+                    patch("sanya.services.chat.ENABLE_WEB_SEARCH", False),
+                    patch(
+                        "sanya.services.chat.lookup_snippets",
+                        AsyncMock(return_value=""),
+                    ),
+                    patch(
+                        "sanya.services.chat.lookup_search_evidence",
+                        AsyncMock(
+                            return_value=SearchEvidence(snippets="", urls=())
+                        ),
+                    ),
+                    patch(
+                        "sanya.services.chat.search_and_download_image",
+                        AsyncMock(return_value=None),
+                    ),
+                    patch(
+                        "sanya.services.chat.search_and_download_booru_image",
+                        AsyncMock(return_value=None),
+                    ),
+                    patch("sanya.services.chat.send_sanya_sticker", AsyncMock()),
+                    patch(
+                        "sanya.services.chat.automatic_sticker",
+                        return_value=False,
+                    ),
+                    patch("sanya.services.chat.CHAT_STICKER_CHANCE", 0.0),
+                ):
+                    await asyncio.wait_for(
+                        process_chat_message(message, bot, db=db, llm=llm, **extra),
+                        timeout=config.timeout,
+                    )
+    except (TimeoutError, httpx.TimeoutException) as exc:
+        status = "timeout"
+        error = f"{type(exc).__name__}: {exc}"
+    except Exception as exc:
+        status = "error"
+        error = f"{type(exc).__name__}: {exc}"
+    finally:
+        if owns_llm and llm is not None:
+            try:
+                await llm.aclose()
+            except Exception:
+                pass
+
+    text = capture.texts[-1] if capture.texts else ""
+    llm_calls = [dict(call) for call in (getattr(llm, "calls", None) or [])]
+    retries = max(0, len(llm_calls) - 1)
+
+    if status == "ok":
+        if _is_overbudget(llm, llm_calls):
+            status = "overbudget"
+        elif not text.strip():
+            status = "empty"
+
+    try:
+        quality = _evaluate_case(case, text)
+    except Exception as exc:
+        quality = _quality_stub(case)
+        dataset_error = f"{type(exc).__name__}: {exc}"
+        if status in ("ok", "empty", "overbudget"):
+            status = "error"
+        error = error or dataset_error
+
+    return {
+        "id": str(getattr(case, "id", "")),
+        "seed": seed,
+        "status": status,
+        "text": text,
+        "latency_ms": int((monotonic() - started) * 1000),
+        "retries": retries,
+        "quality": quality,
+        "llm_calls": llm_calls,
+        "error": error,
+    }
+
+
+def _sha256_file(path: Path | str | None) -> str:
+    if not path:
+        return ""
+    try:
+        return hashlib.sha256(Path(path).read_bytes()).hexdigest()
+    except OSError:
+        return ""
+
+
+def _git_sha() -> str:
+    try:
+        result = subprocess.run(
+            ["git", "rev-parse", "HEAD"],
+            cwd=REPO_ROOT,
+            capture_output=True,
+            text=True,
+            timeout=5,
+            check=False,
+        )
+    except (OSError, subprocess.SubprocessError):
+        return ""
+    return result.stdout.strip() if result.returncode == 0 else ""
+
+
+def _resolve_dataset_path(explicit: Path | str | None) -> Path | None:
+    if explicit is not None:
+        return Path(explicit)
+    try:
+        from scripts.eval import dataset
+    except ImportError:
+        return None
+    for attribute in ("CASES_PATH", "DEFAULT_CASES_PATH", "CASES_FILE", "DATASET_PATH"):
+        candidate = getattr(dataset, attribute, None)
+        if isinstance(candidate, (str, Path)) and str(candidate):
+            return Path(candidate)
+    return None
+
+
+def _manifest(config: RunConfig, dataset_path: Path | None) -> dict:
+    return {
+        "created_at": datetime.now(timezone.utc).isoformat(),
+        "git_sha": _git_sha(),
+        "prompts_sha256": _sha256_file(PROMPTS_PATH),
+        "model": config.model,
+        "base_url": config.base_url,
+        "seeds": list(config.seeds),
+        "think": config.think,
+        "dataset_path": str(dataset_path) if dataset_path else "",
+        "dataset_sha256": _sha256_file(dataset_path),
+        "python": platform.python_version(),
+        "platform": sys.platform,
+    }
+
+
+def _summary(results: list[dict]) -> dict:
+    total = len(results)
+    evaluated_results = [
+        result for result in results if result["status"] not in ("error", "timeout")
+    ]
+    evaluated = len(evaluated_results)
+    passed = sum(
+        1 for result in evaluated_results if result["quality"].get("passed")
+    )
+    statuses = {status: 0 for status in STATUSES}
+    for result in results:
+        status = result["status"]
+        statuses[status] = statuses.get(status, 0) + 1
+    return {
+        "total": total,
+        "evaluated": evaluated,
+        "coverage": evaluated / total if total else 0.0,
+        "passed": passed,
+        "quality": passed / evaluated if evaluated else 0.0,
+        "statuses": statuses,
+    }
+
+
+async def run_cases(
+    cases: list[Case],
+    config: RunConfig,
+    *,
+    dataset_path: Path | str | None = None,
+    on_result: Any | None = None,
+) -> dict:
+    """Run every case for every configured seed and aggregate the report."""
+    results = []
+    for case in cases:
+        for seed in config.seeds:
+            result = await run_case(case, config, seed)
+            results.append(result)
+            if on_result is not None:
+                on_result(result)
+    return {
+        "manifest": _manifest(config, _resolve_dataset_path(dataset_path)),
+        "cases": results,
+        "summary": _summary(results),
+    }

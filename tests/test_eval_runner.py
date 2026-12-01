@@ -1,0 +1,570 @@
+import asyncio
+import hashlib
+import json
+import sys
+import tempfile
+import unittest
+from pathlib import Path
+from types import SimpleNamespace
+from unittest.mock import AsyncMock, patch
+
+import httpx
+
+from sanya.database import Database
+from sanya.intent import may_search as real_may_search
+from sanya.memory import TOKEN_TARGET
+from sanya.repository import Repository
+from scripts.eval import runner
+from scripts.eval.runner import EvalLLM, RunConfig, run_case, run_cases
+
+PASSED = {"passed": True, "expect_failed": [], "forbid_hit": [], "length_ok": True}
+
+
+def make_case(**overrides):
+    fields = {
+        "id": "case-1",
+        "mode": "chat",
+        "chat_type": "private",
+        "messages": ("привет братан",),
+        "expect": (),
+        "forbid": (),
+        "min_chars": None,
+        "max_chars": None,
+        "source": "test",
+        "setup": {},
+    }
+    fields.update(overrides)
+    return SimpleNamespace(**fields)
+
+
+class FakeLLM:
+    def __init__(self, responses=(), *, prompt_eval_count=100, overbudget=False):
+        self.responses = list(responses)
+        self.prompt_eval_count = prompt_eval_count
+        self.overbudget = overbudget
+        self.calls = []
+        self.requests = []
+        self.aclose_calls = 0
+
+    async def generate(
+        self,
+        messages,
+        is_detailed_request=False,
+        is_coding_request=False,
+        *,
+        complete=False,
+        system_prompt="",
+        short_answer=False,
+    ):
+        self.requests.append(
+            {
+                "messages": [dict(turn) for turn in messages],
+                "system_prompt": system_prompt,
+                "is_detailed_request": is_detailed_request,
+                "is_coding_request": is_coding_request,
+                "complete": complete,
+                "short_answer": short_answer,
+            }
+        )
+        self.calls.append(
+            {
+                "prompt_eval_count": self.prompt_eval_count,
+                "eval_count": 7,
+                "done_reason": "stop",
+                "latency_ms": 1,
+                "seed": 42,
+                "options": {"num_predict": 400},
+            }
+        )
+        answer = self.responses.pop(0) if self.responses else ""
+        if isinstance(answer, BaseException):
+            raise answer
+        return answer
+
+    async def aclose(self):
+        self.aclose_calls += 1
+
+
+class FakeEvalLLMFactory:
+    def __init__(self, scripted):
+        self.scripted = list(scripted)
+        self.created = []
+
+    def __call__(self, **kwargs):
+        fake = FakeLLM(self.scripted.pop(0))
+        fake.kwargs = kwargs
+        self.created.append(fake)
+        return fake
+
+
+class EvalLLMTests(unittest.IsolatedAsyncioTestCase):
+    async def test_generate_parses_visible_text_and_records_options(self):
+        requests = []
+
+        def handler(request):
+            requests.append(json.loads(request.content))
+            return httpx.Response(
+                200,
+                json={
+                    "message": {"content": "привет <think>секрет</think>"},
+                    "done_reason": "stop",
+                    "prompt_eval_count": 321,
+                    "eval_count": 12,
+                },
+            )
+
+        async with httpx.AsyncClient(transport=httpx.MockTransport(handler)) as client:
+            llm = EvalLLM(
+                model="test-model",
+                base_url="http://ollama.test",
+                seed=7,
+                think=False,
+                client=client,
+            )
+            answer = await llm.generate(
+                [{"role": "user", "content": "как дела"}],
+                is_detailed_request=True,
+                system_prompt="система",
+            )
+
+        self.assertEqual(answer, "привет")
+        payload = requests[0]
+        self.assertEqual(payload["model"], "test-model")
+        self.assertFalse(payload["think"])
+        self.assertEqual(payload["messages"][0], {"role": "system", "content": "система"})
+        self.assertEqual(payload["messages"][1]["content"], "как дела")
+        options = payload["options"]
+        self.assertEqual(options["num_predict"], 2400)
+        self.assertEqual(options["temperature"], 0.70)
+        self.assertEqual(options["num_ctx"], 16384)
+        self.assertEqual(options["top_p"], 0.90)
+        self.assertEqual(options["repeat_penalty"], 1.20)
+        self.assertEqual(options["repeat_last_n"], 160)
+        self.assertEqual(options["seed"], 7)
+
+        self.assertEqual(len(llm.calls), 1)
+        call = llm.calls[0]
+        self.assertEqual(call["prompt_eval_count"], 321)
+        self.assertEqual(call["eval_count"], 12)
+        self.assertEqual(call["done_reason"], "stop")
+        self.assertEqual(call["seed"], 7)
+        self.assertEqual(call["options"]["num_predict"], 2400)
+        self.assertIsInstance(call["latency_ms"], int)
+
+    async def test_generate_uses_coding_and_short_answer_budgets(self):
+        requests = []
+
+        def handler(request):
+            requests.append(json.loads(request.content))
+            return httpx.Response(
+                200,
+                json={"message": {"content": "ок"}, "done_reason": "stop"},
+            )
+
+        async with httpx.AsyncClient(transport=httpx.MockTransport(handler)) as client:
+            llm = EvalLLM(think=True, client=client)
+            await llm.generate(
+                [{"role": "user", "content": "код"}], is_coding_request=True
+            )
+            await llm.generate(
+                [{"role": "user", "content": "коротко"}],
+                short_answer=True,
+            )
+
+        coding, short = requests
+        self.assertTrue(coding["think"])
+        self.assertEqual(coding["options"]["num_predict"], 4500)
+        self.assertEqual(coding["options"]["temperature"], 0.60)
+        self.assertFalse(short["think"])
+        self.assertEqual(short["options"]["num_predict"], 420)
+        self.assertEqual(short["options"]["temperature"], 0.75)
+
+    async def test_generate_retries_without_thinking_on_empty_visible_text(self):
+        requests = []
+
+        def handler(request):
+            payload = json.loads(request.content)
+            requests.append(payload)
+            first = len(requests) == 1
+            return httpx.Response(
+                200,
+                json={
+                    "message": {"content": "" if first else "видно"},
+                    "done_reason": "stop",
+                },
+            )
+
+        async with httpx.AsyncClient(transport=httpx.MockTransport(handler)) as client:
+            llm = EvalLLM(think=True, seed=5, client=client)
+            answer = await llm.generate(
+                [{"role": "user", "content": "вопрос"}]
+            )
+
+        self.assertEqual(answer, "видно")
+        self.assertEqual([p["think"] for p in requests], [True, False])
+        self.assertEqual(requests[0]["options"]["num_predict"], 1500)
+        self.assertEqual(requests[1]["options"]["num_predict"], 400)
+        self.assertEqual([p["options"]["seed"] for p in requests], [5, 5])
+        self.assertEqual(len(llm.calls), 2)
+
+    async def test_generate_drops_length_cut_when_complete(self):
+        def handler(request):
+            return httpx.Response(
+                200,
+                json={
+                    "message": {"content": "обрезано"},
+                    "done_reason": "length",
+                },
+            )
+
+        async with httpx.AsyncClient(transport=httpx.MockTransport(handler)) as client:
+            llm = EvalLLM(client=client)
+            answer = await llm.generate(
+                [{"role": "user", "content": "код"}], complete=True
+            )
+
+        self.assertEqual(answer, "")
+        self.assertEqual(llm.calls[0]["done_reason"], "length")
+
+    async def test_generate_raises_and_records_http_error(self):
+        def handler(request):
+            return httpx.Response(500, json={"error": "boom"})
+
+        async with httpx.AsyncClient(transport=httpx.MockTransport(handler)) as client:
+            llm = EvalLLM(client=client)
+            with self.assertRaises(httpx.HTTPStatusError):
+                await llm.generate([{"role": "user", "content": "вопрос"}])
+
+        self.assertEqual(len(llm.calls), 1)
+        self.assertIn("HTTPStatusError", llm.calls[0]["error"])
+
+    async def test_generate_raises_and_records_timeout(self):
+        def handler(request):
+            raise httpx.ReadTimeout("too slow", request=request)
+
+        async with httpx.AsyncClient(transport=httpx.MockTransport(handler)) as client:
+            llm = EvalLLM(client=client)
+            with self.assertRaises(httpx.ReadTimeout):
+                await llm.generate([{"role": "user", "content": "вопрос"}])
+
+        self.assertEqual(len(llm.calls), 1)
+        self.assertIn("ReadTimeout", llm.calls[0]["error"])
+
+
+class SeedTests(unittest.IsolatedAsyncioTestCase):
+    async def test_seed_applies_setup_and_base_kents(self):
+        case = make_case(
+            setup={
+                "author_notes": "Играет в шахматы",
+                "chat_lore": "В этой конфе любят чай",
+                "safe_mode": True,
+            }
+        )
+        root = Path(self.enterContext(tempfile.TemporaryDirectory()))
+        async with Database(root / "seed.db") as db:
+            await runner._seed(db, case, runner.PRIVATE_CHAT_ID)
+            profile = await db.run(Repository.get_user_profile, runner.AUTHOR_ID)
+            chat = await db.run(Repository.get_chat_profile, runner.PRIVATE_CHAT_ID)
+            mode = await db.run(
+                Repository.get_chat_reply_mode, runner.PRIVATE_CHAT_ID
+            )
+            kents = await db.run(Repository.get_all_kents)
+
+        self.assertEqual(profile["user_name"], runner.AUTHOR_USERNAME)
+        self.assertIn("Играет в шахматы", profile["persona_notes"])
+        self.assertEqual(chat["chat_lore"], "В этой конфе любят чай")
+        self.assertEqual(mode, "safe")
+        self.assertTrue(kents)
+
+
+class RunCaseTests(unittest.IsolatedAsyncioTestCase):
+    async def test_success_runs_real_pipeline_with_history(self):
+        case = make_case(messages=("первый вопрос", "привет братан"))
+        llm = FakeLLM(["Здорово"])
+        with patch.object(runner, "_evaluate_case", return_value=dict(PASSED)):
+            result = await run_case(case, RunConfig(), 42, llm=llm)
+
+        self.assertEqual(result["status"], "ok")
+        self.assertEqual(result["text"], "Здорово")
+        self.assertEqual(result["retries"], 0)
+        self.assertEqual(result["seed"], 42)
+        self.assertEqual(result["error"], None)
+        self.assertEqual(result["quality"], PASSED)
+        self.assertEqual(len(result["llm_calls"]), 1)
+        self.assertIn("первый вопрос", str(llm.requests[0]["messages"]))
+
+    async def test_author_notes_reach_the_model(self):
+        case = make_case(
+            messages=("что я люблю?",),
+            setup={"author_notes": "Играет в шахматы"},
+        )
+        llm = FakeLLM(["Кофе и шахматы"])
+        with patch.object(runner, "_evaluate_case", return_value=dict(PASSED)):
+            result = await run_case(case, RunConfig(), 42, llm=llm)
+
+        self.assertEqual(result["status"], "ok")
+        self.assertIn("Играет в шахматы", str(llm.requests[0]["messages"]))
+
+    async def test_pipeline_retry_is_counted(self):
+        llm = FakeLLM(["", "Норм братан"])
+        with patch.object(runner, "_evaluate_case", return_value=dict(PASSED)):
+            result = await run_case(make_case(), RunConfig(), 42, llm=llm)
+
+        self.assertEqual(result["status"], "ok")
+        self.assertEqual(result["text"], "Норм братан")
+        self.assertEqual(len(llm.requests), 2)
+        self.assertEqual(result["retries"], 1)
+
+    async def test_silent_pipeline_is_empty(self):
+        llm = FakeLLM([])
+        with patch.object(
+            runner,
+            "_evaluate_case",
+            return_value={"passed": False, "expect_failed": [], "forbid_hit": [], "length_ok": False},
+        ):
+            result = await run_case(make_case(messages=("   ",)), RunConfig(), 42, llm=llm)
+
+        self.assertEqual(result["status"], "empty")
+        self.assertEqual(result["text"], "")
+        self.assertEqual(result["retries"], 0)
+
+    async def test_llm_exception_becomes_error_status(self):
+        llm = FakeLLM([RuntimeError("boom")])
+        with patch.object(runner, "_evaluate_case", return_value=dict(PASSED)):
+            result = await run_case(make_case(), RunConfig(), 42, llm=llm)
+
+        self.assertEqual(result["status"], "error")
+        self.assertIn("RuntimeError: boom", result["error"])
+        self.assertEqual(len(result["llm_calls"]), 1)
+
+    async def test_llm_timeout_becomes_timeout_status(self):
+        llm = FakeLLM([httpx.ReadTimeout("too slow")])
+        with patch.object(runner, "_evaluate_case", return_value=dict(PASSED)):
+            result = await run_case(make_case(), RunConfig(), 42, llm=llm)
+
+        self.assertEqual(result["status"], "timeout")
+        self.assertIn("ReadTimeout", result["error"])
+
+    async def test_prompt_over_budget_is_flagged(self):
+        llm = FakeLLM(["Норм братан"], prompt_eval_count=TOKEN_TARGET + 1)
+        with patch.object(runner, "_evaluate_case", return_value=dict(PASSED)):
+            result = await run_case(make_case(), RunConfig(), 42, llm=llm)
+
+        self.assertEqual(result["status"], "overbudget")
+
+    async def test_llm_overbudget_flag_is_honoured(self):
+        llm = FakeLLM(["Норм братан"], overbudget=True)
+        with patch.object(runner, "_evaluate_case", return_value=dict(PASSED)):
+            result = await run_case(make_case(), RunConfig(), 42, llm=llm)
+
+        self.assertEqual(result["status"], "overbudget")
+
+    async def test_quality_failure_is_reported_without_error_status(self):
+        quality = {
+            "passed": False,
+            "expect_failed": ["кофе"],
+            "forbid_hit": [],
+            "length_ok": True,
+        }
+        llm = FakeLLM(["Норм братан"])
+        with patch.object(runner, "_evaluate_case", return_value=quality):
+            result = await run_case(make_case(), RunConfig(), 42, llm=llm)
+
+        self.assertEqual(result["status"], "ok")
+        self.assertEqual(result["quality"], quality)
+
+    async def test_missing_dataset_surfaces_clear_error(self):
+        llm = FakeLLM(["Норм братан"])
+        with patch.dict(sys.modules, {"scripts.eval.dataset": None}):
+            result = await run_case(make_case(), RunConfig(), 42, llm=llm)
+
+        self.assertEqual(result["status"], "error")
+        self.assertIn("scripts.eval.dataset", result["error"])
+        self.assertFalse(result["quality"]["passed"])
+
+    async def test_supergroup_case_mentions_the_bot(self):
+        llm = FakeLLM(["Здорово"])
+        case = make_case(messages=("как сам?",), chat_type="supergroup")
+        with patch.object(runner, "_evaluate_case", return_value=dict(PASSED)):
+            result = await run_case(case, RunConfig(), 42, llm=llm)
+
+        self.assertEqual(result["status"], "ok")
+        self.assertIn("как сам?", str(llm.requests[0]["messages"]))
+
+    async def test_quality_uses_the_real_dataset_evaluator(self):
+        case = make_case(expect=(r"Здорово",), forbid=(r"пока",))
+        llm = FakeLLM(["Здорово"])
+        result = await run_case(case, RunConfig(), 42, llm=llm)
+
+        self.assertEqual(result["status"], "ok")
+        self.assertTrue(result["quality"]["passed"])
+        self.assertEqual(result["quality"]["expect_failed"], [])
+        self.assertEqual(result["quality"]["forbid_hit"], [])
+
+    async def test_runner_calls_plain_pipeline_without_force_flags(self):
+        fake_process = AsyncMock()
+        llm = FakeLLM([])
+        with (
+            patch.object(runner, "process_chat_message", fake_process),
+            patch.object(runner, "_evaluate_case", return_value=dict(PASSED)),
+        ):
+            result = await run_case(
+                make_case(messages=("вчера", "сегодня")), RunConfig(), 42, llm=llm
+            )
+
+        self.assertEqual(result["status"], "empty")
+        message = fake_process.await_args.args[0]
+        kwargs = fake_process.await_args.kwargs
+        self.assertEqual(message.text, "сегодня")
+        self.assertEqual(message.message_id, 2)
+        self.assertTrue(hasattr(message, "answer"))
+        self.assertTrue(hasattr(message, "reply"))
+        self.assertTrue(hasattr(message, "react"))
+        self.assertEqual(set(kwargs), {"db", "llm"})
+        self.assertIs(kwargs["llm"], llm)
+
+    async def test_force_gpu_query_is_forwarded_from_setup(self):
+        fake_process = AsyncMock()
+        llm = FakeLLM([])
+        with (
+            patch.object(runner, "process_chat_message", fake_process),
+            patch.object(runner, "_evaluate_case", return_value=dict(PASSED)),
+        ):
+            await run_case(
+                make_case(setup={"force_gpu_query": "RTX 3070"}),
+                RunConfig(),
+                42,
+                llm=llm,
+            )
+        self.assertEqual(
+            fake_process.await_args.kwargs["force_gpu_query"], "RTX 3070"
+        )
+
+    async def test_web_search_is_disabled_for_the_pipeline(self):
+        seen = []
+
+        def spy(mode, *, enabled, insult):
+            seen.append(enabled)
+            return real_may_search(mode, enabled=enabled, insult=insult)
+
+        llm = FakeLLM(["Норм братан"])
+        with (
+            patch.object(runner, "_evaluate_case", return_value=dict(PASSED)),
+            patch("sanya.services.chat.may_search", side_effect=spy),
+        ):
+            result = await run_case(make_case(), RunConfig(), 42, llm=llm)
+
+        self.assertEqual(result["status"], "ok")
+        self.assertEqual(seen, [False])
+
+    async def test_random_is_seeded_per_run(self):
+        import random as random_module
+
+        random_module.seed(999)
+        with patch.object(runner, "_evaluate_case", return_value=dict(PASSED)):
+            await run_case(make_case(), RunConfig(), 7, llm=FakeLLM(["Норм братан"]))
+        after_first = random_module.random()
+
+        random_module.seed(999)
+        with patch.object(runner, "_evaluate_case", return_value=dict(PASSED)):
+            await run_case(make_case(), RunConfig(), 7, llm=FakeLLM(["Норм братан"]))
+        after_second = random_module.random()
+
+        self.assertEqual(after_first, after_second)
+
+    async def test_wait_for_timeout_is_reported(self):
+        class SlowLLM(FakeLLM):
+            async def generate(self, *args, **kwargs):
+                await asyncio.sleep(5)
+                return "поздно"
+
+        with patch.object(runner, "_evaluate_case", return_value=dict(PASSED)):
+            result = await run_case(
+                make_case(),
+                RunConfig(timeout=0.05),
+                42,
+                llm=SlowLLM(),
+            )
+
+        self.assertEqual(result["status"], "timeout")
+
+
+class RunCasesTests(unittest.IsolatedAsyncioTestCase):
+    async def test_manifest_and_summary(self):
+        root = Path(self.enterContext(tempfile.TemporaryDirectory()))
+        dataset = root / "cases.jsonl"
+        dataset.write_text('{"id": "case-1"}\n', encoding="utf-8")
+        cases = [
+            make_case(id="ok-case"),
+            make_case(id="empty-case", messages=("   ",)),
+        ]
+        factory = FakeEvalLLMFactory([["Здорово"], []])
+
+        def fake_evaluate(case, text):
+            passed = bool(text.strip())
+            return {
+                "passed": passed,
+                "expect_failed": [] if passed else ["x"],
+                "forbid_hit": [],
+                "length_ok": passed,
+            }
+
+        config = RunConfig(model="m", base_url="http://ollama.test", seeds=(42,))
+        with (
+            patch.object(runner, "EvalLLM", factory),
+            patch.object(runner, "_evaluate_case", side_effect=fake_evaluate),
+        ):
+            report = await run_cases(cases, config, dataset_path=dataset)
+
+        manifest = report["manifest"]
+        self.assertEqual(manifest["model"], "m")
+        self.assertEqual(manifest["base_url"], "http://ollama.test")
+        self.assertEqual(manifest["seeds"], [42])
+        self.assertFalse(manifest["think"])
+        self.assertEqual(manifest["dataset_path"], str(dataset))
+        self.assertEqual(
+            manifest["dataset_sha256"],
+            hashlib.sha256(dataset.read_bytes()).hexdigest(),
+        )
+        self.assertEqual(len(manifest["prompts_sha256"]), 64)
+        self.assertTrue(manifest["created_at"])
+        self.assertTrue(manifest["python"])
+        self.assertTrue(manifest["platform"])
+
+        summary = report["summary"]
+        self.assertEqual(summary["total"], 2)
+        self.assertEqual(summary["evaluated"], 2)
+        self.assertEqual(summary["coverage"], 1.0)
+        self.assertEqual(summary["passed"], 1)
+        self.assertEqual(summary["quality"], 0.5)
+        self.assertEqual(summary["statuses"]["ok"], 1)
+        self.assertEqual(summary["statuses"]["empty"], 1)
+        self.assertEqual(len(report["cases"]), 2)
+        self.assertEqual(len(factory.created), 2)
+        self.assertEqual(factory.created[0].kwargs["seed"], 42)
+        self.assertEqual(factory.created[0].aclose_calls, 1)
+
+    async def test_multiple_seeds_expand_the_report(self):
+        factory = FakeEvalLLMFactory([["раз"], ["два"]])
+        config = RunConfig(seeds=(1, 2))
+        with (
+            patch.object(runner, "EvalLLM", factory),
+            patch.object(runner, "_evaluate_case", return_value=dict(PASSED)),
+        ):
+            report = await run_cases([make_case()], config)
+
+        self.assertEqual([case["seed"] for case in report["cases"]], [1, 2])
+        self.assertEqual(report["summary"]["total"], 2)
+        self.assertEqual(report["summary"]["statuses"]["ok"], 2)
+        self.assertEqual(report["manifest"]["seeds"], [1, 2])
+
+    async def test_missing_dataset_evaluator_raises_clear_error(self):
+        with patch.dict(sys.modules, {"scripts.eval.dataset": None}):
+            with self.assertRaises(RuntimeError) as ctx:
+                runner._evaluate_case(make_case(), "текст")
+
+        self.assertIn("scripts.eval.dataset", str(ctx.exception))
+
+
+if __name__ == "__main__":
+    unittest.main()

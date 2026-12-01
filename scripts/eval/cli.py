@@ -1,0 +1,215 @@
+"""Command line entry point for the eval MVP.
+
+Examples:
+    python -m scripts.eval.cli validate
+    python -m scripts.eval.cli run --seeds 42,1337
+    python -m scripts.eval.cli compare --baseline old.json --candidate new.json
+"""
+
+from __future__ import annotations
+
+import argparse
+import asyncio
+import json
+import sys
+from pathlib import Path
+from typing import Sequence
+
+from scripts.eval.dataset import DEFAULT_CASES_PATH, Case, load_cases, validate_cases
+from scripts.eval.report import compare_markdown, render_markdown
+from scripts.eval.runner import RunConfig, run_cases
+from scripts.eval.stats import compare_reports
+
+DEFAULT_OUT = Path("artifacts/eval/run.json")
+
+
+def _parse_seeds(value: str) -> tuple[int, ...]:
+    seeds = []
+    for part in value.split(","):
+        part = part.strip()
+        if not part:
+            continue
+        try:
+            seeds.append(int(part))
+        except ValueError as exc:
+            raise argparse.ArgumentTypeError(f"bad seed: {part!r}") from exc
+    if not seeds:
+        raise argparse.ArgumentTypeError("at least one seed is required")
+    return tuple(seeds)
+
+
+def _load(path: Path) -> list[Case]:
+    cases = load_cases(path)
+    errors = validate_cases(cases)
+    if errors:
+        for error in errors:
+            print(f"error: {error}", file=sys.stderr)
+        raise SystemExit(1)
+    return cases
+
+
+def _select(cases: list[Case], case_ids: Sequence[str], limit: int | None) -> list[Case]:
+    if case_ids:
+        wanted = set(case_ids)
+        known = {case.id for case in cases}
+        unknown = sorted(wanted - known)
+        if unknown:
+            print(f"error: unknown case id(s): {', '.join(unknown)}", file=sys.stderr)
+            raise SystemExit(1)
+        cases = [case for case in cases if case.id in wanted]
+    if limit is not None:
+        cases = cases[:limit]
+    if not cases:
+        print("error: no cases selected", file=sys.stderr)
+        raise SystemExit(1)
+    return cases
+
+
+def _write_json(path: Path, payload: dict) -> None:
+    path.parent.mkdir(parents=True, exist_ok=True)
+    path.write_text(
+        json.dumps(payload, ensure_ascii=False, indent=2) + "\n", encoding="utf-8"
+    )
+
+
+def _write_text(path: Path, text: str) -> None:
+    path.parent.mkdir(parents=True, exist_ok=True)
+    path.write_text(text, encoding="utf-8")
+
+
+def cmd_validate(args: argparse.Namespace) -> int:
+    cases = _load(args.cases)
+    print(f"OK: {len(cases)} cases in {args.cases}")
+    return 0
+
+
+def cmd_run(args: argparse.Namespace) -> int:
+    cases = _select(_load(args.cases), args.case_ids, args.limit)
+    out = Path(args.out)
+    markdown_out = Path(args.markdown_out) if args.markdown_out else out.with_suffix(".md")
+    config = RunConfig(
+        model=args.model,
+        base_url=args.base_url,
+        seeds=args.seeds,
+        think=args.think,
+        timeout=args.timeout,
+    )
+    total = len(cases) * len(config.seeds)
+    done = 0
+
+    def progress(result: dict) -> None:
+        nonlocal done
+        done += 1
+        passed = bool(result.get("quality", {}).get("passed"))
+        print(
+            f"[{done}/{total}] {result['id']} seed={result['seed']} "
+            f"{result['status']} passed={'yes' if passed else 'no'} "
+            f"{result['latency_ms']} ms",
+            file=sys.stderr,
+            flush=True,
+        )
+
+    report = asyncio.run(
+        run_cases(
+            cases,
+            config,
+            dataset_path=args.cases,
+            on_result=progress,
+        )
+    )
+    _write_json(out, report)
+    markdown = render_markdown(report)
+    _write_text(markdown_out, markdown)
+    if args.print:
+        print(markdown)
+
+    summary = report["summary"]
+    print(
+        f"cases={summary['total']} evaluated={summary['evaluated']} "
+        f"coverage={summary['coverage'] * 100:.1f}% "
+        f"passed={summary['passed']} quality={summary['quality'] * 100:.1f}%"
+    )
+    print(f"report: {out}")
+    print(f"markdown: {markdown_out}")
+
+    if summary["coverage"] < args.min_coverage:
+        print(
+            f"error: coverage {summary['coverage']:.3f} < {args.min_coverage:.3f}",
+            file=sys.stderr,
+        )
+        return 3
+    if summary["quality"] < args.min_quality:
+        print(
+            f"error: quality {summary['quality']:.3f} < {args.min_quality:.3f}",
+            file=sys.stderr,
+        )
+        return 2
+    return 0
+
+
+def cmd_compare(args: argparse.Namespace) -> int:
+    baseline = json.loads(Path(args.baseline).read_text(encoding="utf-8"))
+    candidate = json.loads(Path(args.candidate).read_text(encoding="utf-8"))
+    comparison = compare_reports(baseline, candidate)
+    out = Path(args.out) if args.out else Path(args.candidate).with_suffix(".compare.json")
+    markdown_out = (
+        Path(args.markdown_out)
+        if args.markdown_out
+        else out.with_suffix(".md")
+    )
+    _write_json(out, comparison)
+    markdown = compare_markdown(comparison)
+    _write_text(markdown_out, markdown)
+    print(markdown)
+    print(f"comparison: {out}")
+    print(f"markdown: {markdown_out}")
+    if args.strict and not comparison.get("comparable"):
+        return 3
+    return 0
+
+
+def build_parser() -> argparse.ArgumentParser:
+    parser = argparse.ArgumentParser(prog="python -m scripts.eval.cli")
+    sub = parser.add_subparsers(dest="command", required=True)
+
+    validate = sub.add_parser("validate", help="load and validate a JSONL dataset")
+    validate.add_argument("--cases", type=Path, default=DEFAULT_CASES_PATH)
+    validate.set_defaults(func=cmd_validate)
+
+    run = sub.add_parser("run", help="run the eval dataset against Ollama")
+    run.add_argument("--cases", type=Path, default=DEFAULT_CASES_PATH)
+    run.add_argument("--out", default=str(DEFAULT_OUT))
+    run.add_argument("--markdown-out", default=None)
+    run.add_argument("--seeds", type=_parse_seeds, default=(42,))
+    run.add_argument("--model", default="sanya-huihui:latest")
+    run.add_argument("--base-url", default="http://127.0.0.1:11434")
+    run.add_argument("--think", action="store_true")
+    run.add_argument("--timeout", type=float, default=180.0)
+    run.add_argument("--case-id", dest="case_ids", action="append", default=[])
+    run.add_argument("--limit", type=int, default=None)
+    run.add_argument("--min-quality", type=float, default=0.0)
+    run.add_argument("--min-coverage", type=float, default=0.0)
+    run.add_argument("--print", action="store_true", help="print the markdown report")
+    run.set_defaults(func=cmd_run)
+
+    compare = sub.add_parser("compare", help="compare two run reports")
+    compare.add_argument("--baseline", required=True)
+    compare.add_argument("--candidate", required=True)
+    compare.add_argument("--out", default=None)
+    compare.add_argument("--markdown-out", default=None)
+    compare.add_argument(
+        "--strict",
+        action="store_true",
+        help="exit 3 when the reports are not comparable",
+    )
+    compare.set_defaults(func=cmd_compare)
+    return parser
+
+
+def main(argv: Sequence[str] | None = None) -> int:
+    args = build_parser().parse_args(argv)
+    return args.func(args)
+
+
+if __name__ == "__main__":
+    raise SystemExit(main())
