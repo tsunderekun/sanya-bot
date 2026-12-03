@@ -177,6 +177,23 @@ def _person_note(repo, profile, chat_id, uid, text, *, brief=False, about_author
     return f"{label}: " + "; ".join(parts) if parts else ""
 
 
+def _identity_note(profile) -> str:
+    """Neutral identity for private chats; do not leak their dossier anecdotes."""
+    name = profile["first_name"] or profile["user_name"] or "Кент"
+    if profile["user_id"] in INITIAL_KENTS_PROFILES:
+        name = INITIAL_KENTS_PROFILES[profile["user_id"]]["user_name"]
+    username = profile["user_name"]
+    suffix = (
+        f" (@{username})"
+        if username and username.casefold() != name.casefold()
+        else ""
+    )
+    return (
+        f"Лор о собеседнике: {name}{suffix}. "
+        "Зови по имени, без подхалимажа."
+    )
+
+
 def _self_note(facts):
     return (
         "Со слов собеседника в этом чате (при расхождении верь ручному лору): "
@@ -272,12 +289,8 @@ def _collect(
         note.startswith("Лор о ") for note in notes
     ):
         profile = repo.get_user_profile(uid)
-        if profile and (
-            note := _person_note(
-                repo, profile, chat_id, uid, text, brief=True, about_author=True
-            )
-        ):
-            notes.insert(0, note)
+        if profile:
+            notes.insert(0, _identity_note(profile))
     anchors = _anchors(text)
 
     def relevant(note):

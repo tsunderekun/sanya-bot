@@ -324,7 +324,7 @@ class RunCaseTests(unittest.IsolatedAsyncioTestCase):
 
     async def test_author_notes_reach_the_model(self):
         case = make_case(
-            messages=("что я люблю?",),
+            messages=("кто я?",),
             setup={"author_notes": "Играет в шахматы"},
         )
         llm = FakeLLM(["Кофе и шахматы"])

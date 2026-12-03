@@ -175,6 +175,7 @@ class SelfFactIntegrationTests(unittest.IsolatedAsyncioTestCase):
                 self.assertEqual(notes, [])
             notes, _ = await db.run(_collect, 42, 42, "Что я люблю?", True)
             self.assertIn("Лор о собеседнике", " ".join(notes))
+            self.assertNotIn("Играет в шахматы", " ".join(notes))
             await db.run(Repository.clear_user_data, 42)
             self.assertEqual(await db.run(Repository.get_self_facts, -1001, 42), [])
             self.assertEqual(
