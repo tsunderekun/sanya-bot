@@ -39,6 +39,7 @@ from .handlers import (
     memes,
     memory,
     mention_all,
+    sayby,
     stickers,
 )
 from .llm import Ollama
@@ -64,6 +65,7 @@ def build_dispatcher() -> Dispatcher:
         hardware.make_router(),
         stickers.make_router(),
         mention_all.make_router(),
+        sayby.make_router(),
         chat.make_router(),
     )
     return dp

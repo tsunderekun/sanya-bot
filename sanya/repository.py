@@ -1286,6 +1286,26 @@ class Repository:
                 rows.append(answer)
         return sorted(rows, key=lambda row: (row["message_id"], row["id"]))[-limit:]
 
+    def get_user_recent_messages(
+        self, chat_id: int, user_id: int, limit: int = 5
+    ) -> List[str]:
+        """Last user messages from one member, for style examples only."""
+        try:
+            with self.connection as conn:
+                rows = conn.execute(
+                    """
+                    SELECT content FROM messages
+                    WHERE chat_id = ? AND user_id = ? AND role = 'user'
+                        AND content != ''
+                    ORDER BY id DESC
+                    LIMIT ?
+                    """,
+                    (chat_id, user_id, limit),
+                ).fetchall()
+            return [str(row[0]).strip() for row in rows if str(row[0]).strip()]
+        except Exception:
+            return []
+
     def get_recent_messages(
         self,
         chat_id: int,

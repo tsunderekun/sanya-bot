@@ -69,6 +69,11 @@ ADMIN_IDS: Set[int] = {
     for x in os.getenv("ADMIN_IDS", f"302072457,{ORIGINAL_SANYA_ID}").split(",")
     if x.strip().isdigit()
 }
+SAYBY_ALLOWED_IDS: Set[int] = {
+    int(x.strip())
+    for x in os.getenv("SAYBY_ALLOWED_IDS", "302072457").split(",")
+    if x.strip().isdigit()
+}
 
 # Настройки реакции кита 🐳
 WHALE_REACTION_CHANCE = float(os.getenv("WHALE_REACTION_CHANCE", "0.08"))
