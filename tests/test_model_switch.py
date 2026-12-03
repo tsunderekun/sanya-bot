@@ -8,7 +8,9 @@ from unittest.mock import AsyncMock, patch
 import httpx
 from aiogram.enums import ChatType
 
+from sanya.database import Database
 from sanya.handlers import model_switch
+from sanya.handlers.reply_style import settings_view
 from sanya.llm import Ollama
 
 
@@ -33,6 +35,20 @@ def make_message(*, user_id=42, text="/model sanya-heretic:q4", chat_type=ChatTy
         text=text,
         reply=AsyncMock(),
         reply_to_message=None,
+    )
+
+
+def make_query(*, user_id=42, data="model:set:1", chat_type=ChatType.PRIVATE):
+    message = SimpleNamespace(
+        chat=SimpleNamespace(id=user_id, type=chat_type),
+        edit_text=AsyncMock(),
+        delete=AsyncMock(return_value=True),
+    )
+    return SimpleNamespace(
+        message=message,
+        from_user=SimpleNamespace(id=user_id),
+        data=data,
+        answer=AsyncMock(),
     )
 
 
@@ -69,15 +85,28 @@ class ModelSwitchHandlerTests(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(llm.model, "sanya-huihui:latest")
         self.assertIn("только для владельца", message.reply.await_args.args[0])
 
-    async def test_list_marks_current_model(self):
+    async def test_panel_lists_models_with_buttons(self):
         llm = FakeLLM()
         message = make_message(text="/model")
         with patch.object(model_switch, "MODEL_SWITCH_ALLOWED_IDS", {42}):
             await model_switch.cmd_model(message, llm)
-        text = message.reply.await_args.args[0]
-        self.assertIn("sanya-huihui:latest", text)
-        self.assertIn("← текущая", text)
-        self.assertIn("sanya-heretic:q4", text)
+        args = message.reply.await_args
+        self.assertIn("Текущая: sanya-huihui:latest", args.args[0])
+        buttons = [
+            button
+            for row in args.kwargs["reply_markup"].inline_keyboard
+            for button in row
+        ]
+        self.assertIn(
+            "model:set:0", {button.callback_data for button in buttons}
+        )
+        self.assertIn(
+            "model:set:1", {button.callback_data for button in buttons}
+        )
+        self.assertIn("model:reset", {button.callback_data for button in buttons})
+        self.assertIn(
+            "✓ sanya-huihui:latest", {button.text for button in buttons}
+        )
         self.assertEqual(llm.model, "sanya-huihui:latest")
 
     async def test_default_restores_model_and_removes_override(self):
@@ -104,6 +133,81 @@ class ModelSwitchHandlerTests(unittest.IsolatedAsyncioTestCase):
             await model_switch.cmd_model(message, llm)
         self.assertEqual(llm.model, "sanya-huihui:latest")
         self.assertIn("Нет такой модели", message.reply.await_args.args[0])
+
+    async def test_callback_switches_and_persists_model(self):
+        with tempfile.TemporaryDirectory() as root:
+            override = Path(root) / "model_override"
+            llm = FakeLLM()
+            query = make_query(data="model:set:1")
+            with (
+                patch.object(model_switch, "MODEL_SWITCH_ALLOWED_IDS", {42}),
+                patch.object(model_switch, "MODEL_OVERRIDE_PATH", override),
+            ):
+                await model_switch.cb_model(query, llm)
+            self.assertEqual(llm.model, "sanya-heretic:q4")
+            self.assertEqual(override.read_text(encoding="utf-8"), "sanya-heretic:q4")
+        query.answer.assert_awaited_once()
+        self.assertIn(
+            "Модель переключена: sanya-heretic:q4",
+            query.answer.await_args.args[0],
+        )
+        self.assertTrue(query.answer.await_args.kwargs["show_alert"])
+        query.message.edit_text.assert_awaited_once()
+        self.assertIn(
+            "Текущая: sanya-heretic:q4",
+            query.message.edit_text.await_args.args[0],
+        )
+
+    async def test_callback_is_refused_for_non_owner(self):
+        llm = FakeLLM()
+        query = make_query(user_id=7, data="model:set:1")
+        with patch.object(model_switch, "MODEL_SWITCH_ALLOWED_IDS", {42}):
+            await model_switch.cb_model(query, llm)
+        self.assertEqual(llm.model, "sanya-huihui:latest")
+        query.message.edit_text.assert_not_awaited()
+        self.assertTrue(query.answer.await_args.kwargs["show_alert"])
+
+    async def test_callback_reset_restores_default_and_removes_override(self):
+        with tempfile.TemporaryDirectory() as root:
+            override = Path(root) / "model_override"
+            override.write_text("sanya-heretic:q4", encoding="utf-8")
+            llm = FakeLLM()
+            llm.set_model("sanya-heretic:q4")
+            query = make_query(data="model:reset")
+            with (
+                patch.object(model_switch, "MODEL_SWITCH_ALLOWED_IDS", {42}),
+                patch.object(model_switch, "MODEL_OVERRIDE_PATH", override),
+                patch.object(model_switch, "MODEL_NAME", "base:latest"),
+            ):
+                await model_switch.cb_model(query, llm)
+            self.assertEqual(llm.model, "base:latest")
+            self.assertFalse(override.exists())
+        self.assertIn(
+            "base:latest", query.answer.await_args.args[0]
+        )
+
+
+class SettingsIntegrationTests(unittest.IsolatedAsyncioTestCase):
+    async def test_settings_offers_model_button_only_in_owner_private(self):
+        with tempfile.TemporaryDirectory() as root:
+            async with Database(Path(root) / "settings.db") as db:
+                with patch(
+                    "sanya.handlers.reply_style.MODEL_SWITCH_ALLOWED_IDS", {42}
+                ):
+                    _, owner_menu = await settings_view(db, 42, "all")
+                    _, group_menu = await settings_view(db, -100, "all")
+        owner = {
+            button.callback_data
+            for row in owner_menu.inline_keyboard
+            for button in row
+        }
+        group = {
+            button.callback_data
+            for row in group_menu.inline_keyboard
+            for button in row
+        }
+        self.assertIn("settings:model", owner)
+        self.assertNotIn("settings:model", group)
 
 
 class OllamaModelTests(unittest.IsolatedAsyncioTestCase):

@@ -2,7 +2,7 @@ from aiogram import types
 from aiogram.enums import ChatType
 from aiogram.exceptions import TelegramAPIError, TelegramBadRequest
 
-from ..config import PIPER_MODEL_PATH
+from ..config import MODEL_SWITCH_ALLOWED_IDS, PIPER_MODEL_PATH
 from ..database import Database
 from ..reply_style import LORE_LABELS, STICKER_LABELS, TONE_LABELS
 from ..repository import Repository
@@ -80,6 +80,11 @@ async def settings_view(db: Database, chat_id: int, view: str, *, page: int = 0)
                 *(
                     [[button("Фразы обращения", "view:triggers")]]
                     if chat_id < 0
+                    else []
+                ),
+                *(
+                    [[button("Модель", "model")]]
+                    if chat_id in MODEL_SWITCH_ALLOWED_IDS
                     else []
                 ),
             ]
@@ -219,7 +224,7 @@ async def close_panel(query: types.CallbackQuery, msg: types.Message):
     await query.answer()
 
 
-async def update_settings(query: types.CallbackQuery, db: Database):
+async def update_settings(query: types.CallbackQuery, db: Database, llm=None):
     msg = query.message
     if not isinstance(msg, types.Message):
         await query.answer("Открой /settings заново")
@@ -231,6 +236,19 @@ async def update_settings(query: types.CallbackQuery, db: Database):
     if data == "open":
         await query.answer()
         await show_settings(msg, db, owner=query.from_user.id)
+        return
+    if data == "model":
+        if llm is None:
+            await query.answer("Открой /model", show_alert=True)
+            return
+        from .model_switch import model_view
+
+        text, keyboard = await model_view(llm)
+        if keyboard is None:
+            await query.answer(text, show_alert=True)
+            return
+        await query.answer()
+        await edit_panel(msg, text, keyboard)
         return
     navigation = data.removeprefix("view:")
     if data.startswith("draw:page:"):
