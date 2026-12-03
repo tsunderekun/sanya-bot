@@ -26,7 +26,18 @@ BOT_TOKEN = os.getenv("TELEGRAM_BOT_TOKEN", "")
 OPENAI_BASE_URL = os.getenv("OPENAI_BASE_URL", "http://localhost:11434")
 MODEL_NAME = os.getenv("MODEL_NAME", "sanya:latest")
 VISION_MODEL_NAME = os.getenv("VISION_MODEL_NAME", "moondream:latest")
-OLLAMA_KEEP_ALIVE = os.getenv("OLLAMA_KEEP_ALIVE", "30m")
+
+
+def _keep_alive(raw: str) -> int | str:
+    """Ollama accepts seconds as a number or a duration like ``30m``."""
+    raw = raw.strip()
+    try:
+        return int(raw)
+    except ValueError:
+        return raw
+
+
+OLLAMA_KEEP_ALIVE = _keep_alive(os.getenv("OLLAMA_KEEP_ALIVE", "30m"))
 MAX_HISTORY = max(1, min(250, int(os.getenv("MAX_HISTORY_LENGTH", "100"))))
 MAX_CONTEXT_CHARS = max(1, min(14000, int(os.getenv("MAX_CONTEXT_CHARS", "14000"))))
 MAX_QUEUE_SIZE = int(os.getenv("MAX_QUEUE_SIZE", "20"))

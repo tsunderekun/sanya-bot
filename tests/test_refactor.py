@@ -31,6 +31,12 @@ def turn(text, role="user"):
 
 
 class GenerationTests(unittest.IsolatedAsyncioTestCase):
+    def test_keep_alive_parses_number_and_duration(self):
+        from sanya.config import _keep_alive
+
+        self.assertEqual(_keep_alive("-1"), -1)
+        self.assertEqual(_keep_alive("30m"), "30m")
+
     async def test_short_answer_uses_small_budget_without_thinking(self):
         requests = []
 
