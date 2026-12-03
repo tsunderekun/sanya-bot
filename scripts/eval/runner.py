@@ -25,7 +25,7 @@ from unittest.mock import AsyncMock, patch
 
 import httpx
 
-from sanya.config import NUM_PREDICT_CHAT, NUM_PREDICT_THINK
+from sanya.config import CHAT_THINK_BUDGET, NUM_PREDICT_CHAT, NUM_PREDICT_THINK
 from sanya.database import Database
 from sanya.llm import isolate_thinking
 from sanya.memory import TOKEN_TARGET, fit_prompt
@@ -140,7 +140,11 @@ class EvalLLM:
         elif is_detailed_request:
             on, off, temperature = 3200, 2400, 0.70
         else:
-            on, off, temperature = NUM_PREDICT_THINK, NUM_PREDICT_CHAT, 0.75
+            on, off, temperature = (
+                min(NUM_PREDICT_THINK, CHAT_THINK_BUDGET),
+                NUM_PREDICT_CHAT,
+                0.75,
+            )
         if short_answer:
             off = 420
         return on, off, temperature
@@ -221,7 +225,9 @@ class EvalLLM:
                     timeout=self.timeout,
                 )
                 if content:
-                    return "" if complete and reason == "length" else content
+                    if complete and reason == "length":
+                        continue
+                    return content
         return ""
 
 

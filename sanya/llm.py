@@ -7,6 +7,7 @@ import re
 import httpx
 
 from .config import (
+    CHAT_THINK_BUDGET,
     ENABLE_THINKING,
     MODEL_NAME,
     NUM_PREDICT_CHAT,
@@ -116,7 +117,11 @@ class Ollama:
             else (
                 (3200, 2400, 0.70)
                 if is_detailed_request
-                else (NUM_PREDICT_THINK, NUM_PREDICT_CHAT, 0.75)
+                else (
+                    min(NUM_PREDICT_THINK, CHAT_THINK_BUDGET),
+                    NUM_PREDICT_CHAT,
+                    0.75,
+                )
             )
         )
         if short_answer:
@@ -146,7 +151,9 @@ class Ollama:
                         timeout=180.0,
                     )
                     if content:
-                        return "" if complete and reason == "length" else content
+                        if complete and reason == "length":
+                            continue
+                        return content
                     if think:
                         log.info("Пустой видимый ответ Ollama, повтор с think=False")
             except (httpx.HTTPError, ValueError, TypeError, KeyError, AttributeError):

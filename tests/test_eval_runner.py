@@ -10,6 +10,7 @@ from unittest.mock import AsyncMock, patch
 
 import httpx
 
+from sanya.config import CHAT_THINK_BUDGET
 from sanya.database import Database
 from sanya.intent import may_search as real_may_search
 from sanya.memory import TOKEN_TARGET
@@ -202,7 +203,7 @@ class EvalLLMTests(unittest.IsolatedAsyncioTestCase):
 
         self.assertEqual(answer, "видно")
         self.assertEqual([p["think"] for p in requests], [True, False])
-        self.assertEqual(requests[0]["options"]["num_predict"], 1500)
+        self.assertEqual(requests[0]["options"]["num_predict"], CHAT_THINK_BUDGET)
         self.assertEqual(requests[1]["options"]["num_predict"], 400)
         self.assertEqual([p["options"]["seed"] for p in requests], [5, 5])
         self.assertEqual(len(llm.calls), 2)
@@ -225,6 +226,34 @@ class EvalLLMTests(unittest.IsolatedAsyncioTestCase):
 
         self.assertEqual(answer, "")
         self.assertEqual(llm.calls[0]["done_reason"], "length")
+
+    async def test_eval_llm_retries_without_thinking_when_thinking_is_truncated(self):
+        requests = []
+
+        def handler(request):
+            payload = json.loads(request.content)
+            requests.append(payload)
+            if len(requests) == 1:
+                return httpx.Response(
+                    200,
+                    json={
+                        "message": {"content": "обрезано"},
+                        "done_reason": "length",
+                    },
+                )
+            return httpx.Response(
+                200,
+                json={"message": {"content": "полный"}, "done_reason": "stop"},
+            )
+
+        async with httpx.AsyncClient(transport=httpx.MockTransport(handler)) as client:
+            llm = EvalLLM(think=True, client=client)
+            answer = await llm.generate(
+                [{"role": "user", "content": "вопрос"}], complete=True
+            )
+
+        self.assertEqual(answer, "полный")
+        self.assertEqual([p["think"] for p in requests], [True, False])
 
     async def test_generate_raises_and_records_http_error(self):
         def handler(request):
