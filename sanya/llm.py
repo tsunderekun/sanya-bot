@@ -11,6 +11,7 @@ from .config import (
     MODEL_NAME,
     NUM_PREDICT_CHAT,
     NUM_PREDICT_THINK,
+    OLLAMA_KEEP_ALIVE,
     OPENAI_BASE_URL,
     VISION_MODEL_NAME,
 )
@@ -120,7 +121,15 @@ class Ollama:
         )
         if short_answer:
             off = 420
-        thinking = (True, False) if ENABLE_THINKING and not short_answer else (False,)
+        # Thinking is useful for detailed/code work, but on chat it adds
+        # hundreds of hidden tokens and turns a 3-second reply into a minute.
+        thinking = (
+            (True, False)
+            if ENABLE_THINKING
+            and not short_answer
+            and (is_detailed_request or is_coding_request)
+            else (False,)
+        )
         async with self._lock:
             try:
                 for think in thinking:
@@ -130,6 +139,7 @@ class Ollama:
                             "messages": context,
                             "stream": False,
                             "think": think,
+                            "keep_alive": OLLAMA_KEEP_ALIVE,
                             "options": {
                                 "num_ctx": 16384,
                                 "num_predict": on if think else off,

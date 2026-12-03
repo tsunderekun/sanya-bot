@@ -9,6 +9,7 @@ from unittest.mock import AsyncMock, patch
 
 import httpx
 
+from sanya.config import OLLAMA_KEEP_ALIVE
 from sanya.database import Database
 from sanya.handlers.memory import cmd_delchat, cmd_delfact, cmd_delkent
 from sanya.intent import Mode, classify_intent, may_search
@@ -44,6 +45,24 @@ class GenerationTests(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(len(requests), 1)
         self.assertFalse(requests[0]["think"])
         self.assertEqual(requests[0]["options"]["num_predict"], 420)
+
+    async def test_chat_disables_thinking_and_keeps_model_warm(self):
+        requests = []
+
+        def server(request):
+            requests.append(json.loads(request.content))
+            return httpx.Response(
+                200,
+                json={"message": {"content": "Коротко"}, "done_reason": "stop"},
+            )
+
+        async with httpx.AsyncClient(transport=httpx.MockTransport(server)) as client:
+            with patch("sanya.llm.ENABLE_THINKING", True):
+                answer = await Ollama(client).generate([turn("привет")])
+        self.assertEqual(answer, "Коротко")
+        self.assertEqual(len(requests), 1)
+        self.assertFalse(requests[0]["think"])
+        self.assertEqual(requests[0]["keep_alive"], OLLAMA_KEEP_ALIVE)
 
     async def test_vision_request_disables_thinking(self):
         requests = []
