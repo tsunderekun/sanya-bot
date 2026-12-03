@@ -121,15 +121,9 @@ class Ollama:
         )
         if short_answer:
             off = 420
-        # Thinking is useful for detailed/code work, but on chat it adds
-        # hundreds of hidden tokens and turns a 3-second reply into a minute.
-        thinking = (
-            (True, False)
-            if ENABLE_THINKING
-            and not short_answer
-            and (is_detailed_request or is_coding_request)
-            else (False,)
-        )
+        # Thinking stays on for chat: without it the model improvises and
+        # hallucinates. keep_alive removes the cold-start penalty.
+        thinking = (True, False) if ENABLE_THINKING and not short_answer else (False,)
         async with self._lock:
             try:
                 for think in thinking:
