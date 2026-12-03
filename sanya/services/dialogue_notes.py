@@ -290,7 +290,13 @@ def _collect(
     ):
         profile = repo.get_user_profile(uid)
         if profile:
-            notes.insert(0, _identity_note(profile))
+            note = _person_note(
+                repo, profile, chat_id, uid, text, brief=True, about_author=True
+            )
+            if not note:
+                note = _identity_note(profile)
+            if note:
+                notes.insert(0, note)
     anchors = _anchors(text)
 
     def relevant(note):
