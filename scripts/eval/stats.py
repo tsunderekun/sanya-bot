@@ -137,7 +137,9 @@ def _passed(case: dict) -> bool | None:
     return None
 
 
-def compare_reports(baseline: dict, candidate: dict) -> dict:
+def compare_reports(
+    baseline: dict, candidate: dict, *, allow_model_change: bool = False
+) -> dict:
     """Сравнить два отчёта ``run_cases`` по парам ``(id, seed)``.
 
     В статистику попадают только пары, где у обоих прогонов ``status == "ok"``
@@ -154,6 +156,8 @@ def compare_reports(baseline: dict, candidate: dict) -> dict:
     cand_manifest = candidate.get("manifest")
     if isinstance(base_manifest, dict) and isinstance(cand_manifest, dict):
         for field in ("dataset_sha256", "model"):
+            if field == "model" and allow_model_change:
+                continue
             before = base_manifest.get(field)
             after = cand_manifest.get(field)
             if before and after and before != after:

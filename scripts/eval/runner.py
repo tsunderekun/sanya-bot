@@ -60,6 +60,9 @@ class RunConfig:
     seeds: tuple[int, ...] = (42,)
     think: bool = False
     timeout: float = 180.0
+    temperature: float | None = None
+    top_p: float | None = None
+    top_k: int | None = None
 
 
 @dataclass
@@ -106,6 +109,9 @@ class EvalLLM:
         seed: int = 42,
         think: bool = False,
         timeout: float = 180.0,
+        temperature: float | None = None,
+        top_p: float | None = None,
+        top_k: int | None = None,
         client: httpx.AsyncClient | None = None,
     ):
         self.model = model
@@ -114,6 +120,9 @@ class EvalLLM:
         self.seed = seed
         self.think = think
         self.timeout = timeout
+        self.temperature = temperature
+        self.top_p = top_p
+        self.top_k = top_k
         self.calls: list[dict[str, Any]] = []
         self.overbudget = False
         self._owns_client = client is None
@@ -150,15 +159,18 @@ class EvalLLM:
         return on, off, temperature
 
     def _options(self, *, think: bool, num_predict: int, temperature: float) -> dict:
-        return {
+        options = {
             "num_ctx": 16384,
             "num_predict": num_predict,
-            "temperature": temperature,
-            "top_p": 0.90,
+            "temperature": self.temperature if self.temperature is not None else temperature,
+            "top_p": self.top_p if self.top_p is not None else 0.90,
             "repeat_penalty": 1.20,
             "repeat_last_n": 160,
             "seed": self.seed,
         }
+        if self.top_k is not None:
+            options["top_k"] = self.top_k
+        return options
 
     async def _post(self, payload: dict, timeout: float) -> tuple[str, str]:
         record = _CallRecord(seed=self.seed, options=payload["options"])
@@ -394,6 +406,9 @@ async def run_case(
                 seed=seed,
                 think=config.think,
                 timeout=config.timeout,
+                temperature=config.temperature,
+                top_p=config.top_p,
+                top_k=config.top_k,
             )
         with tempfile.TemporaryDirectory(prefix="sanya-eval-") as root:
             async with Database(Path(root) / "eval.db") as db:
@@ -532,6 +547,9 @@ def _manifest(config: RunConfig, dataset_path: Path | None) -> dict:
         "base_url": config.base_url,
         "seeds": list(config.seeds),
         "think": config.think,
+        "temperature": config.temperature,
+        "top_p": config.top_p,
+        "top_k": config.top_k,
         "dataset_path": str(dataset_path) if dataset_path else "",
         "dataset_sha256": _sha256_file(dataset_path),
         "python": platform.python_version(),

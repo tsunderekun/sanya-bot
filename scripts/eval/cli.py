@@ -93,6 +93,9 @@ def cmd_run(args: argparse.Namespace) -> int:
         seeds=args.seeds,
         think=args.think,
         timeout=args.timeout,
+        temperature=args.temperature,
+        top_p=args.top_p,
+        top_k=args.top_k,
     )
     total = len(cases) * len(config.seeds)
     done = 0
@@ -150,7 +153,9 @@ def cmd_run(args: argparse.Namespace) -> int:
 def cmd_compare(args: argparse.Namespace) -> int:
     baseline = json.loads(Path(args.baseline).read_text(encoding="utf-8"))
     candidate = json.loads(Path(args.candidate).read_text(encoding="utf-8"))
-    comparison = compare_reports(baseline, candidate)
+    comparison = compare_reports(
+        baseline, candidate, allow_model_change=args.allow_model_change
+    )
     out = Path(args.out) if args.out else Path(args.candidate).with_suffix(".compare.json")
     markdown_out = (
         Path(args.markdown_out)
@@ -185,6 +190,9 @@ def build_parser() -> argparse.ArgumentParser:
     run.add_argument("--base-url", default="http://127.0.0.1:11434")
     run.add_argument("--think", action="store_true")
     run.add_argument("--timeout", type=float, default=180.0)
+    run.add_argument("--temperature", type=float, default=None)
+    run.add_argument("--top-p", dest="top_p", type=float, default=None)
+    run.add_argument("--top-k", dest="top_k", type=int, default=None)
     run.add_argument("--case-id", dest="case_ids", action="append", default=[])
     run.add_argument("--limit", type=int, default=None)
     run.add_argument("--min-quality", type=float, default=0.0)
@@ -201,6 +209,11 @@ def build_parser() -> argparse.ArgumentParser:
         "--strict",
         action="store_true",
         help="exit 3 when the reports are not comparable",
+    )
+    compare.add_argument(
+        "--allow-model-change",
+        action="store_true",
+        help="compare deliberate model bake-offs; dataset must still match",
     )
     compare.set_defaults(func=cmd_compare)
     return parser
