@@ -183,6 +183,8 @@ def _person_note(repo, profile, chat_id, uid, text, *, brief=False, about_author
             else ""
         )
         parts.insert(0, f"{display}{suffix}")
+    if about_author and chat_id >= 0 and parts:
+        parts.insert(0, "Это не Саня: Саня — ты")
     return f"{label}: " + "; ".join(parts) if parts else ""
 
 
@@ -198,7 +200,7 @@ def _identity_note(profile) -> str:
         else ""
     )
     return (
-        f"Лор о собеседнике: {name}{suffix}. "
+        f"Лор о собеседнике: {name}{suffix}. Это не Саня: Саня — ты. "
         "Зови по имени, без подхалимажа."
     )
 
