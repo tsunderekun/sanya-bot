@@ -24,6 +24,21 @@ CHAT_QUESTION = re.compile(
     re.I,
 )
 SHORT_TOPIC = re.compile(r"(?:а\s+)?(?:про|за)\s+[^?\n]+\?+\s*$", re.I)
+PERSON_HARDWARE = re.compile(
+    r"\b(?:модел\w*|характеристик\w*|конфиг\w*|желез\w*|монитор\w*|"
+    r"видюх\w*|видеокарт\w*|проц\w*|материнк\w*|памят\w*|озу|"
+    r"накопител\w*|ссд|ssd|hdd|блок\s+питания)\b",
+    re.I,
+)
+QUESTION_CUE = re.compile(
+    r"\b(?:как(?:ая|ой|ое|ие|ую|их)|что\s+за|сколько)\b",
+    re.I,
+)
+ADVICE_REQUEST = re.compile(
+    r"\b(?:посоветуй|подбери|подобрать|порекомендуй)\w*|"
+    r"\b(?:что|как(?:ой|ую|ие))\b[^?\n]{0,60}?\b(?:взять|купить|брать|выбрать)\b",
+    re.I,
+)
 EXPLICIT_MEME = re.compile(
     r"\b(?:что за мем|в ч[её]м (?:мем|рофл|прикол)|лор (?:про|о))\b", re.I
 )
@@ -223,7 +238,17 @@ def _collect(
             return identity, True
     notes = []
     lore_question = False
-    direct = bool(PERSON_QUESTION.search(text) or SHORT_TOPIC.search(text))
+    named = bool(ALIAS_PATTERN.search(text) or _TAG.search(text))
+    direct = bool(
+        PERSON_QUESTION.search(text)
+        or SHORT_TOPIC.search(text)
+        or (
+            named
+            and PERSON_HARDWARE.search(text)
+            and ("?" in text or QUESTION_CUE.search(text))
+            and not ADVICE_REQUEST.search(text)
+        )
+    )
     meme_question = bool(include_kents and EXPLICIT_MEME.search(text))
     if include_kents and KENTS_QUESTION.search(text):
         people = [p for p in repo.get_all_kents() if _in_scope(repo, p, chat_id, uid)][
@@ -241,7 +266,7 @@ def _collect(
             if note := _person_note(repo, target, chat_id, uid, text):
                 notes.append(note)
             lore_question = True
-        elif ALIAS_PATTERN.search(text) or _TAG.search(text):
+        elif named:
             lore_question = True
     if include_kents and chat_id >= 0 and not any(
         note.startswith("Лор о ") for note in notes

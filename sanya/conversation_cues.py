@@ -10,6 +10,17 @@ _PUNCHLINE_DETAIL = re.compile(
     r"|\bскорость\s+обслуживания\b",
     re.I,
 )
+_META_COMMENTARY = re.compile(
+    r"\bа\s+(?:ему|ей|им)\b[^.!?\n]{0,60}?\bотве(?:т|ч)\w*\b"
+    r"|\b(?:что|как)\b[^.!?\n]{0,40}?\bотве(?:т|ч)\w*\b"
+    r"|\bигр\w*\s+слов\w*"
+    r"|\bсловесн\w*\s+игр\w*"
+    r"|\bкаламбур\w*"
+    r"|\bну\s+ты\s+(?:да[её]шь|выдал[аи]?)\b"
+    r"|\bмне\s+норм\b",
+    re.I,
+)
+_PERSON_DEFLECTION = re.compile(r"\bа\s+сам[аи]?-?то\b", re.I)
 
 DEADPAN_PUNCHLINE = re.compile(
     r"\b(?:тупая\s+шутка\s+дня|плохой\s+каламбур\s+дня)\s*:\s*\w"
@@ -49,12 +60,12 @@ def starts_new_topic(text: str) -> bool:
 
 def punchline_targeted_at_person(text: str) -> bool:
     """Flag a joke reply that insults its author rather than playing with the setup."""
-    return bool(_PUNCHLINE_DETAIL.search(text))
+    return bool(_PUNCHLINE_DETAIL.search(text) or _PERSON_DEFLECTION.search(text))
 
 
 def fresh_topic_reply_is_on_topic(text: str, *, is_hint: bool) -> bool:
     """Reject generic clarifications or insults when the user made a joke/hint."""
-    if _PUNCHLINE_DETAIL.search(text):
+    if punchline_targeted_at_person(text) or _META_COMMENTARY.search(text):
         return False
     if is_hint:
         return True

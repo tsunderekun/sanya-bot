@@ -116,3 +116,31 @@ class IdentityQuestionTests(unittest.IsolatedAsyncioTestCase):
             self.assertTrue(grounded)
             self.assertIn("Любит: кофе", " ".join(notes))
             self.assertFalse((await db.run(_collect, 42, -100, "Кто ты?", True))[1])
+
+    async def test_named_kent_hardware_questions_are_grounded(self):
+        path = Path(self.enterContext(tempfile.TemporaryDirectory())) / "identity.db"
+        async with Database(path) as db:
+            notes, grounded = await db.run(
+                _collect, 42, 42, "Спермер, какая модель монитора у Коляна?", True
+            )
+            self.assertTrue(grounded)
+            joined = " ".join(notes)
+            self.assertIn("Лор о кенте Nikolay", joined)
+            self.assertIn("модель — хз", joined)
+
+            for text in ("какой монитор у Коляна?", "какая у Коляна видеокарта?"):
+                with self.subTest(text=text):
+                    notes, grounded = await db.run(_collect, 42, 42, text, True)
+                    self.assertTrue(grounded)
+                    self.assertIn("Лор о кенте Nikolay", " ".join(notes))
+
+            for text in (
+                "какой монитор купить для игр?",
+                "Колян спрашивает, какой монитор купить?",
+                "Колян вчера приходил",
+                "Колян как-то спрашивал про монитор",
+            ):
+                with self.subTest(text=text):
+                    self.assertEqual(
+                        await db.run(_collect, 42, 42, text, True), ([], False)
+                    )

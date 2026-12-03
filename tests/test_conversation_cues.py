@@ -31,3 +31,48 @@ class ConversationCueTests(unittest.TestCase):
         self.assertFalse(
             fresh_topic_reply_is_on_topic("это была тупая шутка", is_hint=True)
         )
+
+    def test_meta_commentary_replies_are_rejected(self):
+        for text in (
+            'А ему ответить: "Ну ты даешь"?',
+            'А ему что ответить: "Да ладно мне норм"?',
+            'А ему отвечают: "Да я уже задрал"',
+            "А сам-то с какой скоростью едешь, братан?",
+            'Ну ты даешь, прям сам себя "удовинился" в этой игре слов',
+        ):
+            with self.subTest(text=text):
+                self.assertFalse(fresh_topic_reply_is_on_topic(text, is_hint=False))
+
+    def test_meta_commentary_rejected_even_for_hints(self):
+        self.assertFalse(
+            fresh_topic_reply_is_on_topic(
+                'А ему что ответить: "Да ладно мне норм"?', is_hint=True
+            )
+        )
+        self.assertFalse(
+            fresh_topic_reply_is_on_topic(
+                "А сам-то с какой скоростью едешь, братан?", is_hint=True
+            )
+        )
+
+    def test_person_deflection_is_punchline(self):
+        self.assertTrue(
+            punchline_targeted_at_person("А сам-то с какой скоростью едешь, братан?")
+        )
+        self.assertFalse(
+            punchline_targeted_at_person(
+                "Подожди, а ты сам-то куда подниматься хочешь из этой беседы?"
+            )
+        )
+
+    def test_concrete_joke_replies_are_accepted(self):
+        for text in (
+            "А ты сам-то что, от дождя прячешься сегодня?",
+            "Да ты что, сам по себе кусок ткани с ручкой?",
+            "Подожди, а ты сам-то куда подниматься хочешь из этой беседы?",
+            "Да ты о себе возомнил-то с этим подъемом",
+            "Вот это шутка с подъёмом",
+        ):
+            with self.subTest(text=text):
+                self.assertFalse(punchline_targeted_at_person(text))
+                self.assertTrue(fresh_topic_reply_is_on_topic(text, is_hint=False))
