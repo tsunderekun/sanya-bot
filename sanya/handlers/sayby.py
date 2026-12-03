@@ -7,10 +7,12 @@ from aiogram.filters import Command
 
 from ..config import SAYBY_ALLOWED_IDS
 from ..database import Database
-from ..intent import Mode
+from ..intent import Mode, classify_intent
 from ..llm import Ollama
+from ..prompts import build_system_prompt
 from ..repository import Repository
 from ..services.render import clean_response
+from ..services.telegram import send_burst_messages
 from .access import resolve_target_user
 from .command_args import command_args
 
@@ -91,7 +93,73 @@ async def cmd_sayby(message: types.Message, db: Database, llm: Ollama):
     )
 
 
+async def cmd_askby(message: types.Message, bot, db: Database, llm: Ollama):
+    """Owner-only test: address Sanya as if the tagged member wrote the message."""
+    user_id = message.from_user.id if message.from_user else 0
+    if user_id not in SAYBY_ALLOWED_IDS:
+        await message.reply("Этот режим только для тестов владельца.")
+        return
+
+    target_id, target_name, remaining, error = await resolve_target_user(
+        db, message, command_args(message), allow_kent_aliases=True
+    )
+    if error:
+        await message.reply(error)
+        return
+    if not target_id:
+        await message.reply("От чьего имени писать? /askby @кент текст")
+        return
+
+    text = remaining.strip()
+    if not text and message.reply_to_message:
+        text = (
+            message.reply_to_message.text
+            or message.reply_to_message.caption
+            or ""
+        ).strip()
+    if not text:
+        await message.reply("Что спросить от его имени? /askby @кент текст")
+        return
+
+    profile = await db.run(Repository.get_user_profile, target_id)
+    if not profile:
+        await message.reply("Не знаю такого кента — нет профиля в базе.")
+        return
+
+    name = profile["first_name"] or profile["user_name"] or target_name or "Кент"
+    username = profile["user_name"]
+    handle = f" (@{username})" if username else ""
+    notes = (profile["persona_notes"] or "").strip()
+    lore = notes[:1200] if notes else "Заметок нет."
+    directive = (
+        f"Сейчас с тобой говорит {name}{handle}, участник конфы, а не владелец. "
+        "Ответь ему как Саня, от своего лица; не говори от его имени. "
+        f"Его лор: {lore}"
+    )
+    mode = classify_intent(text)
+    if mode in (Mode.CODE, Mode.PROMPT):
+        mode = Mode.CHAT
+    system = build_system_prompt(mode, text, directive)
+    raw = await llm.generate(
+        [{"role": "user", "content": text}],
+        system_prompt=system,
+        is_detailed_request=mode is Mode.DETAIL,
+    )
+    answer, _, _ = clean_response(raw, mode)
+    if not answer:
+        await message.reply("Не получилось ответить от лица Сани.")
+        return
+    await send_burst_messages(
+        bot,
+        message.chat.id,
+        message.message_id,
+        answer,
+        is_detailed=mode is Mode.DETAIL,
+    )
+
+
 def make_router() -> Router:
     router = Router(name="sayby")
     router.message.register(cmd_sayby, Command("sayby", "сказатьот"))
+    router.message.register(cmd_askby, Command("askby", "спроситьот"))
     return router

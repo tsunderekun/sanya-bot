@@ -102,3 +102,43 @@ class SayByTests(unittest.IsolatedAsyncioTestCase):
                     await sayby.cmd_sayby(message, db, llm)
         llm.generate.assert_not_called()
         self.assertIn("Что сказать", message.reply.await_args.args[0])
+
+    async def test_askby_answers_as_sanya_to_the_tagged_kent(self):
+        with tempfile.TemporaryDirectory() as root:
+            async with Database(Path(root) / "sayby.db") as db:
+                await db.run(
+                    Repository.set_persona_notes,
+                    123,
+                    "Любит пиво и старые телефоны",
+                    "kent",
+                    "Кент",
+                )
+                message = make_message(text="/askby @kent че как?")
+                llm = SimpleNamespace(generate=AsyncMock(return_value="Да норм"))
+                with (
+                    patch.object(sayby, "SAYBY_ALLOWED_IDS", {42}),
+                    patch.object(
+                        sayby, "send_burst_messages", AsyncMock()
+                    ) as send,
+                ):
+                    await sayby.cmd_askby(message, SimpleNamespace(), db, llm)
+
+        system = llm.generate.await_args.kwargs["system_prompt"]
+        self.assertIn("Сейчас с тобой говорит Кент", system)
+        self.assertIn("Любит пиво", system)
+        self.assertIn("Пиши по-русски от лица Сани", system)
+        self.assertNotIn("Ты не Саня", system)
+        self.assertEqual(llm.generate.await_args.args[0][0]["content"], "че как?")
+        self.assertEqual(send.await_args.args[3], "Да норм")
+
+    async def test_askby_refuses_non_owner(self):
+        with tempfile.TemporaryDirectory() as root:
+            async with Database(Path(root) / "sayby.db") as db:
+                message = make_message(user_id=7, text="/askby @kent че как?")
+                llm = SimpleNamespace(generate=AsyncMock())
+                with patch.object(sayby, "SAYBY_ALLOWED_IDS", {42}):
+                    await sayby.cmd_askby(
+                        message, SimpleNamespace(), db, llm
+                    )
+        llm.generate.assert_not_called()
+        self.assertIn("только для тестов", message.reply.await_args.args[0])
