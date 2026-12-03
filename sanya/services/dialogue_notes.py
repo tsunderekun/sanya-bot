@@ -174,6 +174,15 @@ def _person_note(repo, profile, chat_id, uid, text, *, brief=False, about_author
         parts.append(text_part)
         budget -= len(text_part) + 2
     label = "Лор о собеседнике" if about_author else f"Лор о кенте {name}"
+    if brief and about_author and parts:
+        handle = profile["user_name"]
+        display = profile["first_name"] or handle or "Кент"
+        suffix = (
+            f" (@{handle})"
+            if handle and handle.casefold() != display.casefold()
+            else ""
+        )
+        parts.insert(0, f"{display}{suffix}")
     return f"{label}: " + "; ".join(parts) if parts else ""
 
 
