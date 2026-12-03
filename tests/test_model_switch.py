@@ -1,16 +1,18 @@
 import json
 import tempfile
 import unittest
+from datetime import datetime, timezone
 from pathlib import Path
 from types import SimpleNamespace
 from unittest.mock import AsyncMock, patch
 
 import httpx
 from aiogram.enums import ChatType
+from aiogram.types import Chat, Message, User
 
 from sanya.database import Database
 from sanya.handlers import model_switch
-from sanya.handlers.reply_style import settings_view
+from sanya.handlers.reply_style import settings_view, update_settings
 from sanya.llm import Ollama
 
 
@@ -208,6 +210,25 @@ class SettingsIntegrationTests(unittest.IsolatedAsyncioTestCase):
         }
         self.assertIn("settings:model", owner)
         self.assertNotIn("settings:model", group)
+
+    async def test_settings_model_button_opens_panel(self):
+        message = Message(
+            message_id=1,
+            date=datetime.now(timezone.utc),
+            chat=Chat(id=42, type="private"),
+        )
+        query = SimpleNamespace(
+            message=message,
+            from_user=User(id=42, is_bot=False, first_name="Owner"),
+            data="settings:model",
+            answer=AsyncMock(),
+        )
+        llm = FakeLLM()
+        with patch.object(Message, "edit_text", AsyncMock()) as edit:
+            await update_settings(query, None, llm)
+        edit.assert_awaited_once()
+        self.assertIn("Текущая: sanya-huihui:latest", edit.await_args.args[0])
+        self.assertTrue(query.answer.await_args.kwargs.get("show_alert") is not True)
 
 
 class OllamaModelTests(unittest.IsolatedAsyncioTestCase):
