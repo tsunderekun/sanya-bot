@@ -22,6 +22,7 @@ from .config import (
     MAX_CONTEXT_CHARS,
     MAX_HISTORY,
     MODEL_NAME,
+    MODEL_OVERRIDE_PATH,
     OPENAI_BASE_URL,
     PIPER_MODEL_PATH,
     SEARCH_ENGINE,
@@ -39,6 +40,7 @@ from .handlers import (
     memes,
     memory,
     mention_all,
+    model_switch,
     sayby,
     stickers,
 )
@@ -65,6 +67,7 @@ def build_dispatcher() -> Dispatcher:
         hardware.make_router(),
         stickers.make_router(),
         mention_all.make_router(),
+        model_switch.make_router(),
         sayby.make_router(),
         chat.make_router(),
     )
@@ -108,6 +111,12 @@ async def main():
     ):
         await register_commands(bot)
         llm = Ollama(client)
+        try:
+            override = MODEL_OVERRIDE_PATH.read_text(encoding="utf-8").strip()
+        except OSError:
+            override = ""
+        if override:
+            llm.set_model(override)
         image_generation = None
         if os.getenv("IMAGE_GENERATION_ENABLED", "") == "1":
             try:

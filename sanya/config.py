@@ -74,6 +74,17 @@ SAYBY_ALLOWED_IDS: Set[int] = {
     for x in os.getenv("SAYBY_ALLOWED_IDS", "302072457").split(",")
     if x.strip().isdigit()
 }
+MODEL_SWITCH_ALLOWED_IDS: Set[int] = {
+    int(x.strip())
+    for x in os.getenv("MODEL_SWITCH_ALLOWED_IDS", "302072457").split(",")
+    if x.strip().isdigit()
+}
+MODEL_OVERRIDE_PATH = Path(
+    os.getenv(
+        "MODEL_OVERRIDE_PATH",
+        str(Path.home() / ".local" / "state" / "sanya-bot" / "model_override"),
+    )
+)
 
 # Настройки реакции кита 🐳
 WHALE_REACTION_CHANCE = float(os.getenv("WHALE_REACTION_CHANCE", "0.08"))
