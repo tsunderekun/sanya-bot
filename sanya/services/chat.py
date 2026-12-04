@@ -1094,17 +1094,41 @@ async def process_chat_message(
                     "Это шутка про принтер, не диагностика. Подхвати рофл, "
                     "не советуй ремонт."
                 )
-        if re.search(r"(?i)суббот\w*", query_text) and re.search(
-            r"(?i)лифт\w*", query_text
-        ):
+        shabbat_question = bool(
+            re.search(
+                r"(?i)шаббат|шабат|израил|евре|синагог|тора|талмуд", query_text
+            )
+            or (
+                re.search(r"(?i)суббот\w*", query_text)
+                and re.search(r"(?i)лифт\w*", query_text)
+                and "?" in query_text
+            )
+        )
+        if shabbat_question:
+            rofl = False
+            directives.append(
+                "Это вопрос про Шаббат/Израиль, ответь по факту, без рофла. "
+                "Шаббат — с вечера пятницы до вечера субботы. В Израиле лифты "
+                "часто переводят в шаббатний режим: они останавливаются на каждом "
+                "этаже, чтобы не нажимать кнопки. Не проси телефон и не шути про хлам."
+            )
+        elif re.search(r"(?i)суббота\s+у\s+лифта\s+выходная", query_text):
             directives.append(
                 "Подхвати бытовую шутку про лифт и субботу; не уходи в диагностику."
             )
         if re.search(r"(?i)кто\s+я\b", query_text):
-            directives.append(
-                "Ответь про собеседника по заметкам; если в заметках есть факт, "
-                "назови его. Не говори, что ничего нет."
+            author_note = next(
+                (note for note in notes if note.startswith("Лор о собеседнике")), ""
             )
+            if author_note:
+                directives.append(
+                    "Ответь про собеседника по этой заметке: " + author_note[:300]
+                )
+            else:
+                directives.append(
+                    "Ответь про собеседника по заметкам; если в заметках есть факт, "
+                    "назови его. Не говори, что ничего нет."
+                )
         if re.search(r"(?i)rtx\s*3070|3070", query_text) and re.search(
             r"(?i)главн|выдел|что\s+сказать", query_text
         ):
