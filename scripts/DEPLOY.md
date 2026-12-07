@@ -35,7 +35,7 @@ DEPLOY_KEEP_BACKUPS=10 PYTHON=.venv/bin/python scripts/deploy.sh
 
 ## Бэкапы и откат
 
-Архивы `sanya-bot-backup-YYYYmmdd-HHMMSS.tgz` лежат рядом с каталогом установки, то есть по умолчанию в `/home/kunetska/`. В архив не попадают `venv/`, `.env`, `*.db`, `data/` и `__pycache__`, поэтому база и секреты при откате не перетираются. После деплоя остаются только `DEPLOY_KEEP_BACKUPS` самых свежих архивов.
+Архивы `sanya-bot-backup-YYYYmmdd-HHMMSS.tgz` лежат рядом с каталогом установки, то есть по умолчанию в `/home/kunetska/`. В архив не попадают `venv/`, `.env`, `*.db*`, `data/` и `__pycache__`, поэтому база и секреты при откате не перетираются. После деплоя остаются только `DEPLOY_KEEP_BACKUPS` самых свежих архивов.
 
 `--rollback` распаковывает самый свежий архив поверх `DEPLOY_PATH` (рабочие данные и `.env` сохраняются) и перезапускает службу. Если откат нужен к конкретному архиву, проще распаковать его вручную:
 
@@ -53,3 +53,13 @@ ssh kunetska@192.168.1.106 'systemctl --user restart sanya-bot.service'
 ```bash
 ssh kunetska@192.168.1.106 'journalctl --user -u sanya-bot.service -n 100 --no-pager'
 ```
+
+## Тесты
+
+Скрипт покрыт `tests/test_deploy_script.py`. Тесты запускают только безопасные режимы — `--help`, `--dry-run`, `--dry-run --skip-tests`, `--dry-run --rollback` и заведомо неверные опции — и никогда не делают настоящий деплой. В dry-run подставляется несуществующий `DEPLOY_SSH`, поэтому любой реальный вызов ssh уронил бы тест; отдельная проверка с ssh-заглушкой убеждается, что к серверу никто не подключался.
+
+```bash
+python -m pytest -q tests/test_deploy_script.py
+```
+
+CI дополнительно проверяет синтаксис (`bash -n scripts/deploy.sh`) перед pytest.
