@@ -85,6 +85,22 @@ python -m scripts.eval.cli run --base-url http://127.0.0.1:11435
 а не «кандидат лучше». Это сделано специально: на 18 кейсах одна ошибка —
 это больше 5 п.п.
 
+## Индекс прогонов
+
+Когда в `artifacts/eval/` накопилось много JSON-отчётов, навигация по ним
+собирается одной командой:
+
+```bash
+python -m scripts.eval.cli index
+python -m scripts.eval.cli index --dir artifacts/eval --out artifacts/eval/INDEX.md --print
+```
+
+`index` сканирует `*.json`, пропускает `*compare*.json` и битые/не являющиеся
+отчётами файлы, сортирует прогоны по `manifest.created_at` (свежие сверху) и
+пишет markdown-таблицу: файл, время, модель, короткие `git_sha` и
+`dataset_sha256`, сиды, `quality`, `stable_quality`, `flaky` (упало/всего) и
+`total`. По умолчанию результат — `<dir>/INDEX.md`.
+
 ## Ограничения MVP
 
 - Кейсы идут последовательно: `random.seed` глобальный, параллелить нельзя.
