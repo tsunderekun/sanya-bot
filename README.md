@@ -97,6 +97,8 @@ systemctl --user enable --now sanya-bot.service
 journalctl --user -u sanya-bot.service -f
 ```
 
+Обновление production-сервера выполняет `scripts/deploy.sh` (тесты, бэкап, рестарт и откат), порядок работы и переменные окружения описаны в [scripts/DEPLOY.md](scripts/DEPLOY.md).
+
 Код бота находится в `sanya/`, тесты — в `tests/`. Диалоги и настройки хранятся в SQLite; перед обновлением существующей базы сделай резервную копию через SQLite Backup API.
 
 Строки `request_queue` в журнале показывают тип запроса, время ожидания в очереди (`wait_ms`) и время обработки (`processing_ms`). Эти записи не включают текст сообщений, поисковые запросы или ID пользователей и чатов.
