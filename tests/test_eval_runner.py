@@ -1,6 +1,7 @@
 import asyncio
 import hashlib
 import json
+import os
 import sys
 import tempfile
 import unittest
@@ -607,6 +608,85 @@ class RunCasesTests(unittest.IsolatedAsyncioTestCase):
                 runner._evaluate_case(make_case(), "текст")
 
         self.assertIn("scripts.eval.dataset", str(ctx.exception))
+
+
+class GitShaTests(unittest.TestCase):
+    def test_env_override_wins(self):
+        with (
+            patch.dict(os.environ, {"GIT_SHA": " abc1234 "}),
+            patch.object(
+                runner.subprocess,
+                "run",
+                side_effect=AssertionError("git must not run when GIT_SHA is set"),
+            ),
+        ):
+            self.assertEqual(runner._git_sha(), "abc1234")
+
+    def test_invalid_env_falls_through_to_revision(self):
+        root = Path(self.enterContext(tempfile.TemporaryDirectory()))
+        (root / "REVISION").write_text("deadbeefcafe\n", encoding="utf-8")
+        with (
+            patch.dict(os.environ, {"GIT_SHA": "not-a-sha"}),
+            patch.object(runner, "REPO_ROOT", root),
+            patch.object(runner.subprocess, "run", side_effect=FileNotFoundError),
+        ):
+            self.assertEqual(runner._git_sha(), "deadbeefcafe")
+
+    def test_revision_fallback_when_git_is_missing(self):
+        root = Path(self.enterContext(tempfile.TemporaryDirectory()))
+        (root / "REVISION").write_text("0123456789abcdef\n", encoding="utf-8")
+        with (
+            patch.dict(os.environ, {"GIT_SHA": ""}),
+            patch.object(runner, "REPO_ROOT", root),
+            patch.object(runner.subprocess, "run", side_effect=FileNotFoundError),
+        ):
+            self.assertEqual(runner._git_sha(), "0123456789abcdef")
+
+    def test_revision_fallback_when_git_fails(self):
+        root = Path(self.enterContext(tempfile.TemporaryDirectory()))
+        (root / "REVISION").write_text("fedcba9876543210\n", encoding="utf-8")
+        result = SimpleNamespace(returncode=128, stdout="")
+        with (
+            patch.dict(os.environ, {"GIT_SHA": ""}),
+            patch.object(runner, "REPO_ROOT", root),
+            patch.object(runner.subprocess, "run", return_value=result),
+        ):
+            self.assertEqual(runner._git_sha(), "fedcba9876543210")
+
+    def test_revision_in_working_directory_is_used(self):
+        repo_root = Path(self.enterContext(tempfile.TemporaryDirectory()))
+        cwd = Path(self.enterContext(tempfile.TemporaryDirectory()))
+        (cwd / "REVISION").write_text("abcdef1234567890\n", encoding="utf-8")
+        result = SimpleNamespace(returncode=1, stdout="")
+        with (
+            patch.dict(os.environ, {"GIT_SHA": ""}),
+            patch.object(runner, "REPO_ROOT", repo_root),
+            patch.object(runner.Path, "cwd", return_value=cwd),
+            patch.object(runner.subprocess, "run", return_value=result),
+        ):
+            self.assertEqual(runner._git_sha(), "abcdef1234567890")
+
+    def test_empty_when_no_source_is_available(self):
+        repo_root = Path(self.enterContext(tempfile.TemporaryDirectory()))
+        cwd = Path(self.enterContext(tempfile.TemporaryDirectory()))
+        result = SimpleNamespace(returncode=1, stdout="")
+        with (
+            patch.dict(os.environ, {"GIT_SHA": ""}),
+            patch.object(runner, "REPO_ROOT", repo_root),
+            patch.object(runner.Path, "cwd", return_value=cwd),
+            patch.object(runner.subprocess, "run", return_value=result),
+        ):
+            self.assertEqual(runner._git_sha(), "")
+
+    def test_invalid_revision_file_is_ignored(self):
+        root = Path(self.enterContext(tempfile.TemporaryDirectory()))
+        (root / "REVISION").write_text("not-a-commit-sha\n", encoding="utf-8")
+        with (
+            patch.dict(os.environ, {"GIT_SHA": ""}),
+            patch.object(runner, "REPO_ROOT", root),
+            patch.object(runner.subprocess, "run", side_effect=FileNotFoundError),
+        ):
+            self.assertEqual(runner._git_sha(), "")
 
 
 if __name__ == "__main__":

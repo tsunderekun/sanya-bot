@@ -164,6 +164,12 @@ archive_and_extract() {
 		"$DEPLOY_SSH" -o BatchMode=yes -- "$DEPLOY_HOST" "$remote_tar"
 }
 
+write_revision() {
+	local revision="$1"
+	log "Writing REVISION ($revision) to $DEPLOY_PATH"
+	run_remote "printf '%s\\n' $(quote "$revision") > $(quote "$DEPLOY_PATH/REVISION")"
+}
+
 remove_legacy_files() {
 	log "Removing legacy files on the server"
 	run_remote "cd $(quote "$DEPLOY_PATH")
@@ -267,6 +273,10 @@ deploy() {
 	else
 		check_worktree
 	fi
+
+	REVISION_SHA="$(git -C "$ROOT_DIR" rev-parse HEAD)"
+	log "Deploying revision $REVISION_SHA"
+
 	if ((SKIP_TESTS)); then
 		log "Skipping tests (--skip-tests)"
 	else
@@ -279,6 +289,9 @@ deploy() {
 
 	if ! archive_and_extract; then
 		fail_and_restore "Deploy failed while extracting the archive"
+	fi
+	if ! write_revision "$REVISION_SHA"; then
+		fail_and_restore "Deploy failed while writing REVISION"
 	fi
 	if ! remove_legacy_files; then
 		fail_and_restore "Deploy failed while removing legacy files"
