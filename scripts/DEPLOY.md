@@ -1,0 +1,54 @@
+# Деплой на production
+
+`scripts/deploy.sh` обновляет бота на сервере одним запуском: проверяет git, гоняет тесты и Ruff, делает бэкап, заливает `HEAD` через `git archive`, перезапускает `sanya-bot.service` и проверяет журнал. При сбое после рестарта скрипт сам возвращает бэкап текущего запуска.
+
+## Запуск
+
+```bash
+scripts/deploy.sh                  # обычный деплой текущей ветки
+scripts/deploy.sh --skip-tests     # без pytest и ruff
+scripts/deploy.sh --dry-run        # показать план, ничего не меняя
+scripts/deploy.sh --rollback       # вернуть самый свежий бэкап и перезапустить службу
+```
+
+Деплой разрешён только из чистого рабочего дерева на ветке. Если правки нужно выкатить без коммита, задай `ALLOW_DIRTY=1`; detached HEAD не допускается.
+
+`--dry-run` печатает все локальные и удалённые команды, не подключается к серверу и ничего не изменяет. Его можно совмещать с `--skip-tests` и `--rollback`.
+
+## Переменные окружения
+
+| Переменная | По умолчанию | Назначение |
+| --- | --- | --- |
+| `DEPLOY_HOST` | `kunetska@192.168.1.106` | SSH-адрес сервера. |
+| `DEPLOY_PATH` | `/home/kunetska/sanya-bot` | Каталог установки на сервере. |
+| `DEPLOY_SERVICE` | `sanya-bot.service` | Пользовательская служба systemd. |
+| `DEPLOY_KEEP_BACKUPS` | `5` | Сколько последних бэкапов хранить. |
+| `PYTHON` | `.venv/bin/python`, иначе `python3` | Интерпретатор для pytest и Ruff. |
+| `ALLOW_DIRTY` | не задана | `1` разрешает деплой из грязного дерева. |
+
+Пример:
+
+```bash
+DEPLOY_KEEP_BACKUPS=10 PYTHON=.venv/bin/python scripts/deploy.sh
+```
+
+## Бэкапы и откат
+
+Архивы `sanya-bot-backup-YYYYmmdd-HHMMSS.tgz` лежат рядом с каталогом установки, то есть по умолчанию в `/home/kunetska/`. В архив не попадают `venv/`, `.env`, `*.db`, `data/` и `__pycache__`, поэтому база и секреты при откате не перетираются. После деплоя остаются только `DEPLOY_KEEP_BACKUPS` самых свежих архивов.
+
+`--rollback` распаковывает самый свежий архив поверх `DEPLOY_PATH` (рабочие данные и `.env` сохраняются) и перезапускает службу. Если откат нужен к конкретному архиву, проще распаковать его вручную:
+
+```bash
+ssh kunetska@192.168.1.106 'tar -xzf ~/sanya-bot-backup-20260101-120000.tgz -C ~/sanya-bot'
+ssh kunetska@192.168.1.106 'systemctl --user restart sanya-bot.service'
+```
+
+## Проверки после рестарта
+
+Скрипт ждёт до 15 секунд статус `active` в `systemctl --user is-active`, затем печатает последние 100 строк журнала за две минуты. Наличие `Traceback (most recent call last)` считается провалом: выполняется откат на бэкап этого запуска и повторный рестарт, код выхода — ненулевой.
+
+Логи вручную:
+
+```bash
+ssh kunetska@192.168.1.106 'journalctl --user -u sanya-bot.service -n 100 --no-pager'
+```
