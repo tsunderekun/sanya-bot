@@ -41,9 +41,13 @@ python -m scripts.eval.cli run --base-url http://127.0.0.1:11435
 - `expect` / `forbid` — regex по тексту, который реально ушёл бы в Telegram
   после `clean_response`, а не сырой ответ модели.
 - `setup` — необязательные `author_notes`, `author_username`,
-  `author_first_name`, `chat_lore`, `safe_mode` и
-  `force_gpu_query` (например, `"RTX 3070"`, чтобы прогнать настоящий
-  GPU-обзор через `/оцени`, а не обычный DETAIL).
+  `author_first_name`, `chat_lore`, `force_gpu_query` (например, `"RTX 3070"`,
+  чтобы прогнать настоящий GPU-обзор через `/оцени`, а не обычный DETAIL),
+  `reply_mode` (`normal`, `rofl`, `safe`), `tone` и `lore_level` (целые 0..3),
+  а также легаси-флаг `safe_mode` (bool).
+- `safe_mode` — старый булев алиас: `true` → `reply_mode: "safe"`,
+  `false` → `reply_mode: "normal"`. Работает, только если `reply_mode` не задан;
+  противоречивая пара отклоняется валидацией.
 
 ## Добавить кейс
 

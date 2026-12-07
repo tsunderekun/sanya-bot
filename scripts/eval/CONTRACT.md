@@ -31,8 +31,14 @@ class Case:
 ```
 
 `setup` (все ключи опциональны): `author_notes: str`, `author_username: str`,
-`author_first_name: str`, `chat_lore: str`, `safe_mode: bool`,
-`force_gpu_query: str`.
+`author_first_name: str`, `chat_lore: str`, `force_gpu_query: str`,
+`reply_mode: str` (`normal` | `rofl` | `safe`), `tone: int` (0..3),
+`lore_level: int` (0..3), `safe_mode: bool` (легаси-алиас).
+
+`safe_mode` применяется только при отсутствии `reply_mode`: `true` означает
+`"safe"`, `false` — `"normal"`. Если заданы оба ключа и они расходятся,
+`validate_cases` возвращает ошибку. `tone` и `lore_level` — целые числа 0..3;
+`bool` целым числом не считается.
 
 ```python
 def load_cases(path: Path) -> list[Case]

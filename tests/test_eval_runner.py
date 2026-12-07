@@ -306,6 +306,21 @@ class SeedTests(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(mode, "safe")
         self.assertTrue(kents)
 
+    async def test_seed_applies_reply_mode_tone_and_lore_level(self):
+        case = make_case(
+            setup={"reply_mode": "rofl", "tone": 3, "lore_level": 0}
+        )
+        root = Path(self.enterContext(tempfile.TemporaryDirectory()))
+        async with Database(root / "reply.db") as db:
+            await runner._seed(db, case, runner.PRIVATE_CHAT_ID)
+            settings = await db.run(
+                Repository.get_chat_reply_settings, runner.PRIVATE_CHAT_ID
+            )
+
+        self.assertEqual(settings.mode, "rofl")
+        self.assertEqual(settings.style.tone, 3)
+        self.assertEqual(settings.style.lore, 0)
+
 
 class RunCaseTests(unittest.IsolatedAsyncioTestCase):
     async def test_success_runs_real_pipeline_with_history(self):

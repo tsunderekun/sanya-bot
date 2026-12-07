@@ -17,6 +17,7 @@ DEFAULT_CASES_PATH = Path(__file__).with_name("cases_v3.jsonl")
 
 VALID_MODES = frozenset({"chat", "detail", "code", "prompt"})
 VALID_CHAT_TYPES = frozenset({"private", "supergroup"})
+VALID_REPLY_MODES = frozenset({"normal", "rofl", "safe"})
 SETUP_KEYS = frozenset(
     {
         "author_notes",
@@ -25,6 +26,9 @@ SETUP_KEYS = frozenset(
         "chat_lore",
         "safe_mode",
         "force_gpu_query",
+        "reply_mode",
+        "tone",
+        "lore_level",
     }
 )
 CASE_KEYS = frozenset(
@@ -213,6 +217,40 @@ def validate_cases(cases: list[Case]) -> list[str]:
                 case.setup["safe_mode"], bool
             ):
                 errors.append(f"case {case_id}: setup.safe_mode must be a bool")
+            if "reply_mode" in case.setup:
+                reply_mode = case.setup["reply_mode"]
+                if not isinstance(reply_mode, str):
+                    errors.append(f"case {case_id}: setup.reply_mode must be a string")
+                elif reply_mode not in VALID_REPLY_MODES:
+                    errors.append(
+                        f"case {case_id}: setup.reply_mode {reply_mode!r} is not one of "
+                        f"{', '.join(sorted(VALID_REPLY_MODES))}"
+                    )
+            for key in ("tone", "lore_level"):
+                if key not in case.setup:
+                    continue
+                value = case.setup[key]
+                if isinstance(value, bool) or not isinstance(value, int):
+                    errors.append(
+                        f"case {case_id}: setup.{key} must be an integer from 0 to 3"
+                    )
+                elif not 0 <= value <= 3:
+                    errors.append(
+                        f"case {case_id}: setup.{key} must be between 0 and 3"
+                    )
+            safe_mode = case.setup.get("safe_mode")
+            reply_mode = case.setup.get("reply_mode")
+            if (
+                isinstance(safe_mode, bool)
+                and isinstance(reply_mode, str)
+                and reply_mode in VALID_REPLY_MODES
+            ):
+                legacy_mode = "safe" if safe_mode else "normal"
+                if reply_mode != legacy_mode:
+                    errors.append(
+                        f"case {case_id}: setup.safe_mode contradicts "
+                        f"setup.reply_mode {reply_mode!r}"
+                    )
 
         _check_patterns(case, "expect", errors)
         _check_patterns(case, "forbid", errors)
