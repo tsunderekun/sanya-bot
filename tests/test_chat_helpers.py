@@ -8,6 +8,7 @@ from sanya.services.chat import (
     _build_retry_correction,
     _DirectiveContext,
     _finalize_reply,
+    _neutralize_handle,
     _retry_with_pinned_facts,
 )
 from sanya.services.render import CHAT_FAILURE_REPLIES, Mode
@@ -55,6 +56,17 @@ def _directive_context(**overrides):
     )
     values.update(overrides)
     return _DirectiveContext(**values)
+
+
+class HandleNeutralizationTests(unittest.TestCase):
+    def test_handle_like_name_is_replaced(self):
+        self.assertEqual(
+            _neutralize_handle("бот protocol_0136 опять молчит", "Protocol_0136"),
+            "бот кент опять молчит",
+        )
+
+    def test_normal_name_is_kept(self):
+        self.assertEqual(_neutralize_handle("Колян опять молчит", "Колян"), "Колян опять молчит")
 
 
 class RetryCorrectionTests(unittest.TestCase):

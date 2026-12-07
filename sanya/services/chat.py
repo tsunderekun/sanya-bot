@@ -2105,6 +2105,19 @@ async def _maybe_search_again(
     return result, emoji, sticker, snippets
 
 
+def _neutralize_handle(text: str, sender_name: str) -> str:
+    """Keep a handle-like display name out of the generated reply.
+
+    Telegram first names can look like ``Protocol_0136``. The prompt asks the
+    model not to treat them as content, but a deterministic pass is cheaper
+    than a retry and guarantees the label never leaks into the answer.
+    """
+    if not sender_name or not re.search(r"[\d_]", sender_name):
+        return text
+    pattern = re.compile(rf"(?<!\w)@?{re.escape(sender_name)}(?!\w)", re.IGNORECASE)
+    return pattern.sub("кент", text)
+
+
 async def _generate_with_retries(
     ctx: _ReplyContext,
     collected: _CollectedNotes,
@@ -2241,6 +2254,7 @@ async def _generate_with_retries(
         force_gpu_query=force_gpu_query,
         valid_result=valid_result,
     )
+    result = _neutralize_handle(result, ctx.sender_name)
     return _GeneratedReply(
         result=result,
         emoji=emoji,
