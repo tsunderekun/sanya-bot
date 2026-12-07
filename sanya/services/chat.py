@@ -1572,51 +1572,93 @@ class _ReplyContext:
     rofl: bool
 
 
+@dataclass(slots=True)
+class _CollectedNotes:
+    notes: list[str]
+    lore_question: bool
+    mode: Mode
+    rofl: bool
+    search_query: str
+    can_search: bool
+
+
+@dataclass(slots=True)
+class _PreparedDialog:
+    system_prompt: str
+    code_only: bool
+    rofl: bool
+    history: list
+    pinned: list
+    fresh_topic: bool
+    search_context: str
+    source_urls: tuple
+    official_unconfirmed: bool
+
+
+@dataclass(slots=True)
+class _GeneratedReply:
+    result: str
+    emoji: str | None
+    sticker: bool
+    suppress_auto_sticker: bool
+    search_context: str
+
+
 async def _render_chat_reply(
     ctx: _ReplyContext,
-) -> tuple[str, object, object, bool, bool, Mode, bool] | None:
+) -> tuple[
+    str, str | None, bool, bool, bool, Mode, bool, bool, str, tuple
+] | None:
     """Generate, validate and retry the reply.
 
     Returns ``None`` when an early branch already sent the answer.
     """
-    message = ctx.message
+    collected = await _collect_notes(ctx)
+    if collected is None:
+        return None
+    dialog = await _prepare_dialog(ctx, collected)
+    if dialog is None:
+        return None
+    reply = await _generate_with_retries(ctx, collected, dialog)
+    return (
+        reply.result,
+        reply.emoji,
+        reply.sticker,
+        dialog.official_unconfirmed,
+        reply.suppress_auto_sticker,
+        collected.mode,
+        dialog.rofl,
+        collected.lore_question,
+        reply.search_context,
+        dialog.source_urls,
+    )
+
+
+async def _collect_notes(ctx: _ReplyContext) -> _CollectedNotes | None:
+    """Collect dialogue, lore, image and dictionary notes.
+
+    Returns ``None`` when the lore branch already sent an answer.
+    """
     db = ctx.db
-    llm = ctx.llm
-    chat_id = ctx.chat_id
-    user_id = ctx.user_id
-    sender_name = ctx.sender_name
+    message = ctx.message
     query_text = ctx.query_text
-    current = ctx.current
-    model_text = ctx.model_text
     explicit = ctx.explicit
-    plain_chat = ctx.plain_chat
-    safe = ctx.safe
+    mode = ctx.mode
     style = ctx.style
-    settings = ctx.settings
-    voice = ctx.voice
+    safe = ctx.safe
+    story = ctx.story
+    definition = ctx.definition
+    insult = ctx.insult
     lore_allowed = ctx.lore_allowed
     lore_requested = ctx.lore_requested
     word_rows = ctx.word_rows
-    definition = ctx.definition
-    story = ctx.story
-    insult = ctx.insult
-    recall = ctx.recall
-    can_search = ctx.can_search
-    search_query = ctx.search_query
-    branch_history = ctx.branch_history
-    reply_to_id = ctx.reply_to_id
-    thread = ctx.thread
     image_desc = ctx.image_desc
     ocr_text = ctx.ocr_text
-    is_private = ctx.is_private
-    is_proactive = ctx.is_proactive
-    is_called_by_name = ctx.is_called_by_name
-    is_mentioned = ctx.is_mentioned
     force_gpu_query = ctx.force_gpu_query
     force_search_query = ctx.force_search_query
-    prefetched_search = ctx.prefetched_search
+    can_search = ctx.can_search
+    search_query = ctx.search_query
     send_answer = ctx.send_answer
-    mode = ctx.mode
     rofl = ctx.rofl
 
     notes, lore_question = ([], False)
@@ -1676,6 +1718,59 @@ async def _render_chat_reply(
                 ]
             )
         )
+    return _CollectedNotes(
+        notes=notes,
+        lore_question=lore_question,
+        mode=mode,
+        rofl=rofl,
+        search_query=search_query,
+        can_search=can_search,
+    )
+
+
+async def _prepare_dialog(
+    ctx: _ReplyContext, collected: _CollectedNotes
+) -> _PreparedDialog | None:
+    """Build the system prompt, dialogue history and search evidence.
+
+    Returns ``None`` when an early branch already sent the answer.
+    """
+    message = ctx.message
+    db = ctx.db
+    llm = ctx.llm
+    chat_id = ctx.chat_id
+    user_id = ctx.user_id
+    sender_name = ctx.sender_name
+    query_text = ctx.query_text
+    current = ctx.current
+    model_text = ctx.model_text
+    plain_chat = ctx.plain_chat
+    safe = ctx.safe
+    style = ctx.style
+    settings = ctx.settings
+    voice = ctx.voice
+    lore_allowed = ctx.lore_allowed
+    lore_requested = ctx.lore_requested
+    insult = ctx.insult
+    recall = ctx.recall
+    notes = collected.notes
+    lore_question = collected.lore_question
+    mode = collected.mode
+    rofl = collected.rofl
+    search_query = collected.search_query
+    branch_history = ctx.branch_history
+    reply_to_id = ctx.reply_to_id
+    thread = ctx.thread
+    ocr_text = ctx.ocr_text
+    is_private = ctx.is_private
+    is_proactive = ctx.is_proactive
+    is_called_by_name = ctx.is_called_by_name
+    is_mentioned = ctx.is_mentioned
+    force_gpu_query = ctx.force_gpu_query
+    force_search_query = ctx.force_search_query
+    prefetched_search = ctx.prefetched_search
+    send_answer = ctx.send_answer
+
     system_prompt, code_only, rofl = _build_directives(
         _DirectiveContext(
             chat_id=chat_id,
@@ -1810,6 +1905,54 @@ async def _render_chat_reply(
             " Таблицу NVIDIA прочитать не удалось. Не выдавай фрагменты выдачи "
             "за подтверждение по официальной таблице; подписывай сторонние источники."
         )
+    return _PreparedDialog(
+        system_prompt=system_prompt,
+        code_only=code_only,
+        rofl=rofl,
+        history=history,
+        pinned=pinned,
+        fresh_topic=fresh_topic,
+        search_context=search_context,
+        source_urls=source_urls,
+        official_unconfirmed=official_unconfirmed,
+    )
+
+
+async def _generate_with_retries(
+    ctx: _ReplyContext,
+    collected: _CollectedNotes,
+    dialog: _PreparedDialog,
+) -> _GeneratedReply:
+    """Generate the reply, validate it and run the retry passes."""
+    llm = ctx.llm
+    query_text = ctx.query_text
+    current = ctx.current
+    model_text = ctx.model_text
+    plain_chat = ctx.plain_chat
+    safe = ctx.safe
+    style = ctx.style
+    lore_requested = ctx.lore_requested
+    insult = ctx.insult
+    recall = ctx.recall
+    thread = ctx.thread
+    image_desc = ctx.image_desc
+    ocr_text = ctx.ocr_text
+    is_proactive = ctx.is_proactive
+    reply_to_id = ctx.reply_to_id
+    force_gpu_query = ctx.force_gpu_query
+    force_search_query = ctx.force_search_query
+    notes = collected.notes
+    lore_question = collected.lore_question
+    mode = collected.mode
+    search_query = collected.search_query
+    can_search = collected.can_search
+    system_prompt = dialog.system_prompt
+    code_only = dialog.code_only
+    rofl = dialog.rofl
+    history = dialog.history
+    pinned = dialog.pinned
+    fresh_topic = dialog.fresh_topic
+    search_context = dialog.search_context
 
     async def generate(
         search: str = "", correction: str = "", *, use_history: bool = True
@@ -2003,15 +2146,10 @@ async def _render_chat_reply(
         )
     elif safe and result == CHAT_FALLBACK:
         result = "Не получилось собрать ответ. Попробуй ещё раз."
-    return (
-        result,
-        emoji,
-        sticker,
-        official_unconfirmed,
-        suppress_auto_sticker,
-        mode,
-        rofl,
-        lore_question,
-        search_context,
-        source_urls,
+    return _GeneratedReply(
+        result=result,
+        emoji=emoji,
+        sticker=sticker,
+        suppress_auto_sticker=suppress_auto_sticker,
+        search_context=search_context,
     )
