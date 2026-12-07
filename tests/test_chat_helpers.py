@@ -1,0 +1,255 @@
+import unittest
+
+from sanya.reply_style import ChatReplySettings, ReplyStyle
+from sanya.services.announcement_facts import Fact
+from sanya.services.chat import (
+    _GPU_REVIEW_PROMPT,
+    _build_directives,
+    _build_retry_correction,
+    _DirectiveContext,
+    _finalize_reply,
+    _retry_with_pinned_facts,
+)
+from sanya.services.render import CHAT_FAILURE_REPLIES, Mode
+
+
+def _correction(result="ответ", raw="", **overrides):
+    kwargs = dict(
+        check_topic=False,
+        safe=False,
+        code_only=False,
+        mode=Mode.CHAT,
+        force_gpu_query=None,
+        fresh_joke=False,
+        fresh_hint=False,
+        advice_retry=False,
+    )
+    kwargs.update(overrides)
+    return _build_retry_correction(result, raw, **kwargs)
+
+
+def _directive_context(**overrides):
+    values = dict(
+        chat_id=-1001234567890,
+        sender_name="Кент",
+        query_text="Привет, как дела?",
+        notes=[],
+        safe=False,
+        mode=Mode.CHAT,
+        style=ReplyStyle(),
+        settings=ChatReplySettings(),
+        voice=None,
+        lore_allowed=False,
+        lore_question=False,
+        lore_requested=False,
+        search_query="",
+        recall=False,
+        insult=False,
+        is_proactive=False,
+        is_called_by_name=False,
+        is_mentioned=False,
+        ocr_text="",
+        force_gpu_query=None,
+        force_search_query=None,
+        rofl=False,
+    )
+    values.update(overrides)
+    return _DirectiveContext(**values)
+
+
+class RetryCorrectionTests(unittest.TestCase):
+    def test_deflected_reply_asks_for_current_topic(self):
+        correction, deflected = _correction(
+            "Я только по железу шарю, братан.", check_topic=True
+        )
+
+        self.assertTrue(deflected)
+        self.assertIn("Сразу ответь на текущую тему", correction)
+
+    def test_force_gpu_query_limits_the_answer(self):
+        correction, deflected = _correction(force_gpu_query="RTX 3070")
+
+        self.assertFalse(deflected)
+        self.assertIn("2–4", correction)
+        self.assertIn("500", correction)
+
+    def test_prompt_mode_requests_both_sections(self):
+        correction, deflected = _correction(
+            raw="нарисуй кота в шляпе", mode=Mode.PROMPT
+        )
+
+        self.assertFalse(deflected)
+        self.assertIn("Positive prompt:", correction)
+        self.assertIn("Negative prompt:", correction)
+        self.assertIn("Не удалось прочитать", correction)
+
+    def test_code_only_mode_requests_one_closed_block(self):
+        correction, deflected = _correction(
+            mode=Mode.CODE, code_only=True
+        )
+
+        self.assertFalse(deflected)
+        self.assertIn("одним закрытым блоком", correction)
+
+    def test_safe_mode_adds_friendly_suffix(self):
+        correction, _ = _correction(safe=True)
+
+        self.assertIn("без мата и подколов", correction)
+        # The real suffix continues past the quoted fragment.
+        self.assertTrue(correction.endswith("не повторяй оскорбления."))
+
+
+class FinalizeReplyTests(unittest.TestCase):
+    def test_ziga_request_is_refused_and_sticker_suppressed(self):
+        result, sticker, suppress = _finalize_reply(
+            "Держи",
+            True,
+            mode=Mode.CHAT,
+            rofl=False,
+            safe=False,
+            query_text="кинь зигу",
+            style=ReplyStyle(tone=0),
+            force_gpu_query=None,
+            valid_result=lambda _: True,
+        )
+
+        self.assertEqual(result, "Не, такое не кидаю")
+        self.assertTrue(sticker)
+        self.assertTrue(suppress)
+
+    def test_self_humiliation_is_refused_and_sticker_suppressed(self):
+        result, sticker, suppress = _finalize_reply(
+            "я сосу хуй",
+            True,
+            mode=Mode.CHAT,
+            rofl=False,
+            safe=False,
+            query_text="чем занимаешься?",
+            style=ReplyStyle(tone=0),
+            force_gpu_query=None,
+            valid_result=lambda _: True,
+        )
+
+        self.assertEqual(result, "Не, в это не играю")
+        self.assertTrue(sticker)
+        self.assertTrue(suppress)
+
+    def test_invalid_result_falls_back_and_clears_sticker(self):
+        result, sticker, suppress = _finalize_reply(
+            "Норм",
+            True,
+            mode=Mode.CHAT,
+            rofl=False,
+            safe=False,
+            query_text="чё делаешь?",
+            style=ReplyStyle(tone=0),
+            force_gpu_query=None,
+            valid_result=lambda _: False,
+        )
+
+        self.assertIn(result, CHAT_FAILURE_REPLIES)
+        self.assertFalse(sticker)
+        self.assertTrue(suppress)
+
+    def test_valid_innocuous_reply_passes_through(self):
+        text = "Да норм всё, чё надо"
+        result, sticker, suppress = _finalize_reply(
+            text,
+            True,
+            mode=Mode.CHAT,
+            rofl=False,
+            safe=False,
+            query_text="чё делаешь?",
+            style=ReplyStyle(tone=0),
+            force_gpu_query=None,
+            valid_result=lambda value: value == text,
+        )
+
+        self.assertEqual(result, text)
+        self.assertTrue(sticker)
+        self.assertFalse(suppress)
+
+
+class RetryWithPinnedFactsTests(unittest.IsolatedAsyncioTestCase):
+    def setUp(self):
+        self.calls = []
+
+        async def generate(*args, **kwargs):
+            self.calls.append((args, kwargs))
+            return "переписанный ответ", None, False, "контекст"
+
+        self.generate = generate
+
+    async def test_no_missing_fact_returns_same_tuple_without_generating(self):
+        pinned = [Fact("time", "18:30")]
+        result = "Сбор в 18:30 у входа."
+        original = (result, "🙂", True, "исходный ответ")
+
+        outcome = await _retry_with_pinned_facts(
+            self.generate,
+            result,
+            "🙂",
+            True,
+            "исходный ответ",
+            pinned,
+            "контекст поиска",
+        )
+
+        self.assertEqual(outcome, original)
+        self.assertEqual(self.calls, [])
+
+    async def test_missing_fact_triggers_one_regeneration_with_correction(self):
+        pinned = [Fact("title", "Летний движ")]
+        result = "Приходите, будет весело."
+
+        outcome = await _retry_with_pinned_facts(
+            self.generate,
+            result,
+            None,
+            True,
+            "исходный ответ",
+            pinned,
+            "контекст поиска",
+        )
+
+        self.assertEqual(len(self.calls), 1)
+        args, kwargs = self.calls[0]
+        self.assertEqual(args[0], "контекст поиска")
+        self.assertIn("Летний движ", args[1])
+        self.assertIn("не сохранил точные данные", args[1])
+        self.assertEqual(kwargs, {"use_history": False})
+        self.assertEqual(outcome, ("переписанный ответ", None, False, "контекст"))
+
+
+class BuildDirectivesTests(unittest.TestCase):
+    def test_force_gpu_query_selects_review_prompt(self):
+        prompt, code_only, rofl = _build_directives(
+            _directive_context(force_gpu_query="RTX 3070")
+        )
+
+        self.assertTrue(prompt.startswith(_GPU_REVIEW_PROMPT))
+        self.assertIn("2–4", prompt)
+        self.assertIn("8 ГБ GDDR6", prompt)
+        self.assertFalse(code_only)
+        self.assertFalse(rofl)
+
+    def test_force_search_query_selects_grounded_prompt(self):
+        prompt, code_only, rofl = _build_directives(
+            _directive_context(force_search_query="цена RTX 3070")
+        )
+
+        self.assertIn("только по найденным поисковым фрагментам", prompt)
+        self.assertFalse(code_only)
+        self.assertFalse(rofl)
+
+    def test_normal_chat_prompt_is_not_code_only(self):
+        prompt, code_only, rofl = _build_directives(_directive_context())
+
+        self.assertTrue(prompt)
+        self.assertIn("Саня", prompt)
+        self.assertFalse(code_only)
+        self.assertFalse(rofl)
+
+
+if __name__ == "__main__":
+    unittest.main()
