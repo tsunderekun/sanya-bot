@@ -16,6 +16,7 @@ from pathlib import Path
 from typing import Sequence
 
 from scripts.eval.dataset import DEFAULT_CASES_PATH, Case, load_cases, validate_cases
+from scripts.eval.index import main as index_main
 from scripts.eval.report import compare_markdown, render_markdown
 from scripts.eval.runner import RunConfig, run_cases
 from scripts.eval.stats import compare_reports
@@ -173,6 +174,15 @@ def cmd_compare(args: argparse.Namespace) -> int:
     return 0
 
 
+def cmd_index(args: argparse.Namespace) -> int:
+    argv = ["--dir", str(args.dir)]
+    if args.out:
+        argv += ["--out", str(args.out)]
+    if args.print:
+        argv.append("--print")
+    return index_main(argv)
+
+
 def build_parser() -> argparse.ArgumentParser:
     parser = argparse.ArgumentParser(prog="python -m scripts.eval.cli")
     sub = parser.add_subparsers(dest="command", required=True)
@@ -216,6 +226,16 @@ def build_parser() -> argparse.ArgumentParser:
         help="compare deliberate model bake-offs; dataset must still match",
     )
     compare.set_defaults(func=cmd_compare)
+
+    index = sub.add_parser("index", help="build a markdown index of run reports")
+    index.add_argument("--dir", type=Path, default=Path("artifacts/eval"))
+    index.add_argument(
+        "--out",
+        default=None,
+        help="output path (default: <dir>/INDEX.md)",
+    )
+    index.add_argument("--print", action="store_true", help="print the markdown index")
+    index.set_defaults(func=cmd_index)
     return parser
 
 
