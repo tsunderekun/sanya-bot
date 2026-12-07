@@ -134,7 +134,7 @@ create_backup() {
 	log "Creating server backup $backup"
 	run_remote "test -d $(quote "$DEPLOY_PATH") || { echo $(quote "missing deploy path: $DEPLOY_PATH") >&2; exit 1; }
 mkdir -p $(quote "$BACKUP_DIR")
-tar -czf $(quote "$backup") -C $(quote "$DEPLOY_PATH") --exclude='./venv' --exclude='./.venv' --exclude='./.env' --exclude='*.db' --exclude='./data' --exclude='__pycache__' ."
+tar -czf $(quote "$backup") -C $(quote "$DEPLOY_PATH") --exclude='./venv' --exclude='./.venv' --exclude='./.env' --exclude='*.db*' --exclude='./data' --exclude='__pycache__' ."
 }
 
 prune_backups() {
