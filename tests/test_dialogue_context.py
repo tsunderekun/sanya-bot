@@ -126,6 +126,64 @@ class DialogueContextTests(unittest.IsolatedAsyncioTestCase):
         for unrelated in ("турнир", "трамваи", "велосипед"):
             self.assertNotIn(unrelated, contents)
 
+    async def test_group_author_name_prefers_first_name(self):
+        bot_user = SimpleNamespace(id=99, username="ponyeb228_bot")
+        message = SimpleNamespace(
+            chat=SimpleNamespace(id=-100, type="supergroup"),
+            message_id=1,
+            from_user=SimpleNamespace(
+                id=136, username="Protocol_0136", first_name="Олег"
+            ),
+            text="Спермер, привет",
+            caption=None,
+            photo=None,
+            sticker=None,
+            reply_to_message=None,
+        )
+        bot = SimpleNamespace(get_me=AsyncMock(return_value=bot_user))
+        llm = SimpleNamespace(generate=AsyncMock(return_value="Здарова"))
+        with (
+            patch("sanya.services.chat.keep_typing", AsyncMock()),
+            patch(
+                "sanya.services.chat.send_burst_messages", AsyncMock(return_value=[2])
+            ),
+        ):
+            await process_chat_message(message, bot, db=self.db, llm=llm)
+        prompt = "\n".join(turn["content"] for turn in llm.generate.await_args.args[0])
+        self.assertIn("[Олег]:", prompt)
+        self.assertNotIn("Protocol_0136", prompt)
+        system_prompt = llm.generate.await_args.kwargs["system_prompt"]
+        self.assertNotIn("служебная метка", system_prompt)
+
+    async def test_handle_like_nick_gets_label_guidance(self):
+        bot_user = SimpleNamespace(id=99, username="ponyeb228_bot")
+        message = SimpleNamespace(
+            chat=SimpleNamespace(id=-100, type="supergroup"),
+            message_id=1,
+            from_user=SimpleNamespace(
+                id=136, username="Protocol_0136", first_name="Protocol_0136"
+            ),
+            text="Спермер, привет",
+            caption=None,
+            photo=None,
+            sticker=None,
+            reply_to_message=None,
+        )
+        bot = SimpleNamespace(get_me=AsyncMock(return_value=bot_user))
+        llm = SimpleNamespace(generate=AsyncMock(return_value="Здарова"))
+        with (
+            patch("sanya.services.chat.keep_typing", AsyncMock()),
+            patch(
+                "sanya.services.chat.send_burst_messages", AsyncMock(return_value=[2])
+            ),
+        ):
+            await process_chat_message(message, bot, db=self.db, llm=llm)
+        prompt = "\n".join(turn["content"] for turn in llm.generate.await_args.args[0])
+        self.assertIn("[Protocol_0136]:", prompt)
+        system_prompt = llm.generate.await_args.kwargs["system_prompt"]
+        self.assertIn("служебная метка", system_prompt)
+        self.assertIn("не читай его по буквам", system_prompt.lower())
+
     async def test_legacy_answer_does_not_enter_personal_timeline(self):
         await self.user_turn(-100, 1, 42, "Старый вопрос")
         await self.db.run(

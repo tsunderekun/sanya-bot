@@ -29,7 +29,9 @@ class Case:
     setup: dict[str, Any] = field(default_factory=dict)
 ```
 
-`setup` (все ключи опциональны): `author_notes: str`, `chat_lore: str`, `safe_mode: bool`, `force_gpu_query: str`.
+`setup` (все ключи опциональны): `author_notes: str`, `author_username: str`,
+`author_first_name: str`, `chat_lore: str`, `safe_mode: bool`,
+`force_gpu_query: str`.
 
 ```python
 def load_cases(path: Path) -> list[Case]

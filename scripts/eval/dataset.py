@@ -18,7 +18,14 @@ DEFAULT_CASES_PATH = Path(__file__).with_name("cases.jsonl")
 VALID_MODES = frozenset({"chat", "detail", "code", "prompt"})
 VALID_CHAT_TYPES = frozenset({"private", "supergroup"})
 SETUP_KEYS = frozenset(
-    {"author_notes", "chat_lore", "safe_mode", "force_gpu_query"}
+    {
+        "author_notes",
+        "author_username",
+        "author_first_name",
+        "chat_lore",
+        "safe_mode",
+        "force_gpu_query",
+    }
 )
 CASE_KEYS = frozenset(
     {
@@ -190,7 +197,13 @@ def validate_cases(cases: list[Case]) -> list[str]:
                 errors.append(
                     f"case {case_id}: unknown setup key(s): {', '.join(unknown)}"
                 )
-            for key in ("author_notes", "chat_lore", "force_gpu_query"):
+            for key in (
+                "author_notes",
+                "author_username",
+                "author_first_name",
+                "chat_lore",
+                "force_gpu_query",
+            ):
                 if key in case.setup and not isinstance(case.setup[key], str):
                     errors.append(f"case {case_id}: setup.{key} must be a string")
             if "safe_mode" in case.setup and not isinstance(

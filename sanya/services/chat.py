@@ -38,7 +38,12 @@ from ..intent import (
 )
 from ..llm import Ollama
 from ..memory import build_turn, compact_dialogue
-from ..prompts import CAPTION_PROMPT, GROUP_CHAT_GUIDANCE, build_system_prompt
+from ..prompts import (
+    CAPTION_PROMPT,
+    GROUP_CHAT_GUIDANCE,
+    HANDLE_NAME_GUIDANCE,
+    build_system_prompt,
+)
 from ..reply_style import ChatReplySettings, ReplyStyle
 from ..repository import Repository
 from ..vocabulary import builtin_definition, custom_definition, select_words
@@ -262,7 +267,11 @@ async def process_chat_message(
     is_mentioned = is_bot_mention(address_text, bot_user.username)
     is_called_by_name = is_bot_name_call(address_text) or custom_trigger
 
-    sender_name = message.from_user.username or message.from_user.first_name or "Кореш"
+    sender_name = (
+        getattr(message.from_user, "first_name", None)
+        or message.from_user.username
+        or "Кореш"
+    )
     is_from_original_sanya = bool(
         message.from_user and message.from_user.id == ORIGINAL_SANYA_ID
     )
@@ -1007,6 +1016,8 @@ async def process_chat_message(
         directives = []
         if chat_id < 0:
             directives.append(GROUP_CHAT_GUIDANCE)
+            if re.search(r"[\d_]", sender_name):
+                directives.append(HANDLE_NAME_GUIDANCE)
         if re.search(
             r"(?i)(?:почему|зачем|чего).{0,30}меня.{0,20}Сан(?:ей|ёй)|не\s+называй\s+меня\s+Сан",
             query_text,

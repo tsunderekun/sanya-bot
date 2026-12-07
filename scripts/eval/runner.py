@@ -257,14 +257,23 @@ def _incoming_text(case: Case) -> str:
     return f"@{BOT_USERNAME} {text}"
 
 
+def _author(case: Case) -> tuple[str, str]:
+    setup = dict(case.setup or {})
+    return (
+        str(setup.get("author_username") or AUTHOR_USERNAME),
+        str(setup.get("author_first_name") or "Eval"),
+    )
+
+
 def _build_message(case: Case, chat_id: int) -> SimpleNamespace:
     chat_type = getattr(case, "chat_type", "private")
+    username, first_name = _author(case)
     return SimpleNamespace(
         message_id=max(1, len(case.messages)),
         from_user=SimpleNamespace(
             id=AUTHOR_ID,
-            username=AUTHOR_USERNAME,
-            first_name="Eval",
+            username=username,
+            first_name=first_name,
             is_bot=False,
         ),
         chat=SimpleNamespace(id=chat_id, type=chat_type, title="Eval chat"),
@@ -291,13 +300,14 @@ def _build_bot() -> SimpleNamespace:
 
 async def _seed(db: Database, case: Case, chat_id: int) -> None:
     setup = dict(case.setup or {})
+    username, first_name = _author(case)
 
     await db.run(
         Repository.set_persona_notes,
         AUTHOR_ID,
         str(setup.get("author_notes") or ""),
-        AUTHOR_USERNAME,
-        "Eval",
+        username,
+        first_name,
     )
 
     lore = str(setup.get("chat_lore") or "").strip()
@@ -320,7 +330,7 @@ async def _seed(db: Database, case: Case, chat_id: int) -> None:
             index,
             reply_to,
             AUTHOR_ID,
-            AUTHOR_USERNAME,
+            username,
             "user",
             text,
         )

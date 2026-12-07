@@ -166,7 +166,9 @@ async def handle_message(
     if not should_respond and not is_proactive:
         # Фоновая реплика доступна в истории автора или по ссылке из ветки.
         sender_name = (
-            message.from_user.username or message.from_user.first_name or "Кореш"
+            getattr(message.from_user, "first_name", None)
+            or message.from_user.username
+            or "Кореш"
         )
         if is_from_original_sanya:
             sender_name = "Спермер (Оригинал)"

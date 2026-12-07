@@ -37,7 +37,8 @@ python -m scripts.eval.cli run --base-url http://127.0.0.1:11435
   и повтор пайплайна).
 - `expect` / `forbid` — regex по тексту, который реально ушёл бы в Telegram
   после `clean_response`, а не сырой ответ модели.
-- `setup` — необязательные `author_notes`, `chat_lore`, `safe_mode` и
+- `setup` — необязательные `author_notes`, `author_username`,
+  `author_first_name`, `chat_lore`, `safe_mode` и
   `force_gpu_query` (например, `"RTX 3070"`, чтобы прогнать настоящий
   GPU-обзор через `/оцени`, а не обычный DETAIL).
 
