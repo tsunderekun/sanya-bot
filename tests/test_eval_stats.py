@@ -350,6 +350,18 @@ def test_render_markdown_contains_manifest_summary_and_cases():
     assert "первая строка\nвторая" not in text
 
 
+def test_render_markdown_shows_stable_quality_and_flaky_failures():
+    report = make_report([make_case("a", 42, passed=False)])
+    report["summary"].update(
+        {"stable_quality": 1.0, "flaky_failed": 1, "flaky_total": 1}
+    )
+
+    text = render_markdown(report)
+
+    assert "| stable_quality | 100.0% |" in text
+    assert "| flaky | 1 / 1 упало |" in text
+
+
 def test_render_markdown_handles_empty_report():
     text = render_markdown({})
 

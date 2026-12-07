@@ -587,6 +587,20 @@ class RunCasesTests(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(report["summary"]["statuses"]["ok"], 2)
         self.assertEqual(report["manifest"]["seeds"], [1, 2])
 
+    def test_summary_separates_flaky_cases(self):
+        results = [
+            {"status": "ok", "flaky": False, "quality": {"passed": True}},
+            {"status": "ok", "flaky": False, "quality": {"passed": False}},
+            {"status": "ok", "flaky": True, "quality": {"passed": False}},
+        ]
+        summary = runner._summary(results)
+        self.assertEqual(summary["quality"], 1 / 3)
+        self.assertEqual(summary["stable_total"], 2)
+        self.assertEqual(summary["stable_passed"], 1)
+        self.assertEqual(summary["stable_quality"], 0.5)
+        self.assertEqual(summary["flaky_total"], 1)
+        self.assertEqual(summary["flaky_failed"], 1)
+
     async def test_missing_dataset_evaluator_raises_clear_error(self):
         with patch.dict(sys.modules, {"scripts.eval.dataset": None}):
             with self.assertRaises(RuntimeError) as ctx:

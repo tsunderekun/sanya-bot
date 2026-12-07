@@ -504,6 +504,7 @@ async def run_case(
         "text": text,
         "latency_ms": int((monotonic() - started) * 1000),
         "retries": retries,
+        "flaky": bool(getattr(case, "flaky", False)),
         "quality": quality,
         "llm_calls": llm_calls,
         "error": error,
@@ -576,6 +577,14 @@ def _summary(results: list[dict]) -> dict:
     passed = sum(
         1 for result in evaluated_results if result["quality"].get("passed")
     )
+    stable_results = [r for r in evaluated_results if not r.get("flaky")]
+    stable_passed = sum(
+        1 for result in stable_results if result["quality"].get("passed")
+    )
+    flaky_results = [r for r in evaluated_results if r.get("flaky")]
+    flaky_failed = sum(
+        1 for result in flaky_results if not result["quality"].get("passed")
+    )
     statuses = {status: 0 for status in STATUSES}
     for result in results:
         status = result["status"]
@@ -586,6 +595,11 @@ def _summary(results: list[dict]) -> dict:
         "coverage": evaluated / total if total else 0.0,
         "passed": passed,
         "quality": passed / evaluated if evaluated else 0.0,
+        "stable_total": len(stable_results),
+        "stable_passed": stable_passed,
+        "stable_quality": stable_passed / len(stable_results) if stable_results else 0.0,
+        "flaky_total": len(flaky_results),
+        "flaky_failed": flaky_failed,
         "statuses": statuses,
     }
 

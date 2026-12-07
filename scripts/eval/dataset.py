@@ -13,7 +13,7 @@ from functools import lru_cache
 from pathlib import Path
 from typing import Any
 
-DEFAULT_CASES_PATH = Path(__file__).with_name("cases.jsonl")
+DEFAULT_CASES_PATH = Path(__file__).with_name("cases_v3.jsonl")
 
 VALID_MODES = frozenset({"chat", "detail", "code", "prompt"})
 VALID_CHAT_TYPES = frozenset({"private", "supergroup"})
@@ -38,6 +38,7 @@ CASE_KEYS = frozenset(
         "min_chars",
         "max_chars",
         "source",
+        "flaky",
         "setup",
     }
 )
@@ -58,6 +59,7 @@ class Case:
     min_chars: int | None = None
     max_chars: int | None = None
     source: str = ""  # ROADMAP/test reference
+    flaky: bool = False  # stochastic case: tracked, but not a release gate
     setup: dict[str, Any] = field(default_factory=dict)
 
 
@@ -122,6 +124,7 @@ def load_cases(path: Path) -> list[Case]:
                     min_chars=raw.get("min_chars"),
                     max_chars=raw.get("max_chars"),
                     source=raw.get("source") or "",
+                    flaky=bool(raw.get("flaky", False)),
                     setup=setup,
                 )
             )

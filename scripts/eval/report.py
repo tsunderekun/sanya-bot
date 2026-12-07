@@ -104,6 +104,12 @@ def _summary_section(summary: dict) -> list[str]:
     lines.append(f"| coverage | {_ratio(summary.get('coverage'))} |")
     lines.append(f"| passed | {_escape(summary.get('passed', '—'))} |")
     lines.append(f"| quality | {_ratio(summary.get('quality'))} |")
+    if "stable_quality" in summary:
+        lines.append(f"| stable_quality | {_ratio(summary.get('stable_quality'))} |")
+        lines.append(
+            f"| flaky | {_escape(summary.get('flaky_failed', 0))} / "
+            f"{_escape(summary.get('flaky_total', 0))} упало |"
+        )
     lines.append("")
     return lines
 

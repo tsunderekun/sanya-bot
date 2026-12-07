@@ -33,6 +33,8 @@ def test_real_dataset_loads_and_validates():
     assert {case.mode for case in cases} <= {"chat", "detail", "code", "prompt"}
     assert {"chat", "detail"} <= {case.mode for case in cases}
     assert {case.chat_type for case in cases} == {"private", "supergroup"}
+    assert any(case.flaky for case in cases)
+    assert all(isinstance(case.flaky, bool) for case in cases)
 
 
 def test_real_dataset_avoids_slash_commands():

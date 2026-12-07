@@ -4,7 +4,7 @@
 
 ## Владение файлами
 
-- `scripts/eval/dataset.py`, `scripts/eval/cases.jsonl`, `tests/test_eval_dataset.py` — агент датасета.
+- `scripts/eval/dataset.py`, `scripts/eval/cases_v3.jsonl`, `tests/test_eval_dataset.py` — агент датасета.
 - `scripts/eval/runner.py`, `tests/test_eval_runner.py` — агент раннера.
 - `scripts/eval/stats.py`, `scripts/eval/report.py`, `tests/test_eval_stats.py` — агент метрик.
 - `scripts/eval/cli.py`, `scripts/eval/README.md` — интегрирует main после возврата агентов.
@@ -26,6 +26,7 @@ class Case:
     min_chars: int | None = None
     max_chars: int | None = None
     source: str = ""          # ссылка на ROADMAP/тест
+    flaky: bool = False       # стохастический кейс: в отчёте есть, в гейт не входит
     setup: dict[str, Any] = field(default_factory=dict)
 ```
 
