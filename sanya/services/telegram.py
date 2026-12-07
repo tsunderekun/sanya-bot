@@ -21,8 +21,8 @@ async def keep_typing(bot: Bot, chat_id: int, stop_event: asyncio.Event):
     while not stop_event.is_set():
         try:
             await bot.send_chat_action(chat_id, "typing")
-        except Exception:
-            pass
+        except Exception as exc:
+            logger.debug("Typing action failed: %s", type(exc).__name__)
         try:
             await asyncio.wait_for(stop_event.wait(), timeout=3.0)
         except asyncio.TimeoutError:

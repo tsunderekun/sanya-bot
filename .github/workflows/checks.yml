@@ -24,4 +24,4 @@ jobs:
           python-version: ${{ matrix.python-version }}
       - run: python -m pip install -r requirements-dev.txt
       - run: python -m pytest -q
-      - run: python -m ruff check sanya tests update_kents_db.py --select F,I
+      - run: python -m ruff check sanya tests scripts update_kents_db.py

@@ -1,5 +1,7 @@
 """Owner-only private-chat model switch with an inline menu."""
 
+import logging
+
 from aiogram import F, Router, types
 from aiogram.enums import ChatType
 from aiogram.exceptions import TelegramAPIError, TelegramBadRequest
@@ -105,7 +107,8 @@ def _panel_keyboard(models: list[dict], current: str) -> types.InlineKeyboardMar
 async def _fetch_models(llm: Ollama) -> list[dict] | None:
     try:
         return await llm.list_models()
-    except Exception:
+    except Exception as exc:
+        logging.warning("Model list request failed: %s", type(exc).__name__)
         return None
 
 

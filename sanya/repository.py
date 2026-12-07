@@ -262,8 +262,8 @@ class Repository:
                 row = cur.fetchone()
                 if row and row["is_default"] is not None:
                     return bool(row["is_default"])
-        except Exception:
-            pass
+        except Exception as exc:
+            logging.warning("Default sticker pack check failed: %s", type(exc).__name__)
         return any(
             pack_name.casefold() == name.casefold() for name in DEFAULT_STICKER_PACKS
         )

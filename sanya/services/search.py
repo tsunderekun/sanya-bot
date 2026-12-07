@@ -98,8 +98,8 @@ def _sync_ddgs_search(query: str, max_results: int = 3) -> List[Dict[str, str]]:
                 results = ddgs.text(q, max_results=max_results)
                 if results:
                     return results
-        except Exception:
-            pass
+        except Exception as exc:
+            logging.debug("DuckDuckGo search failed: %s", type(exc).__name__)
     return []
 
 
