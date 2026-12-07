@@ -51,7 +51,7 @@ python -m scripts.eval.cli run --base-url http://127.0.0.1:11435
 
 ## Добавить кейс
 
-Добавьте строку в `scripts/eval/cases_v3.jsonl`:
+Добавьте строку в `scripts/eval/cases_v4.jsonl`:
 
 ```json
 {"id":"short_name","mode":"chat","chat_type":"private","messages":["..."],"expect":["..."],"forbid":["..."],"source":"ROADMAP.md:..."}
