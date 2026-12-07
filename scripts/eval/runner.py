@@ -10,6 +10,7 @@ from __future__ import annotations
 
 import asyncio
 import hashlib
+import os
 import platform
 import random
 import subprocess
@@ -520,7 +521,27 @@ def _sha256_file(path: Path | str | None) -> str:
         return ""
 
 
+def _plausible_sha(value: str) -> str:
+    """Return a stripped 7-40 char hex sha, or an empty string."""
+    sha = value.strip()
+    if 7 <= len(sha) <= 40 and all(char in "0123456789abcdefABCDEF" for char in sha):
+        return sha
+    return ""
+
+
+def _revision_file(directory: Path) -> str:
+    try:
+        return _plausible_sha((directory / "REVISION").read_text(encoding="utf-8"))
+    except OSError:
+        return ""
+
+
 def _git_sha() -> str:
+    """Resolve the deployed commit: GIT_SHA, git, then REVISION markers."""
+    sha = _plausible_sha(os.environ.get("GIT_SHA", ""))
+    if sha:
+        return sha
+
     try:
         result = subprocess.run(
             ["git", "rev-parse", "HEAD"],
@@ -531,8 +552,17 @@ def _git_sha() -> str:
             check=False,
         )
     except (OSError, subprocess.SubprocessError):
-        return ""
-    return result.stdout.strip() if result.returncode == 0 else ""
+        result = None
+    if result is not None and result.returncode == 0:
+        sha = _plausible_sha(result.stdout)
+        if sha:
+            return sha
+
+    for directory in (REPO_ROOT, Path.cwd()):
+        sha = _revision_file(directory)
+        if sha:
+            return sha
+    return ""
 
 
 def _resolve_dataset_path(explicit: Path | str | None) -> Path | None:

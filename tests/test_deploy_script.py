@@ -93,6 +93,7 @@ def test_dry_run_skip_tests_prints_every_step() -> None:
     steps = (
         "Creating server backup",
         "Streaming git archive",
+        "Writing REVISION",
         "Removing legacy files",
         "Restarting",
         "journalctl",
@@ -123,6 +124,20 @@ def test_dry_run_skip_tests_prints_every_step() -> None:
         "-C",
         "/home/kunetska/sanya-bot",
     ]
+
+    # The deployed commit is recorded on the server, inside DEPLOY_PATH.
+    revision_line = next(
+        line
+        for line in output.splitlines()
+        if "printf" in line and "REVISION" in line
+    )
+    assert "'/home/kunetska/sanya-bot/REVISION'" in revision_line
+    assert "${" not in revision_line
+    assert "git archive --format=tar HEAD |" in output
+    archive_lines = [
+        line for line in output.splitlines() if "git archive --format=tar HEAD" in line
+    ]
+    assert all("REVISION" not in line for line in archive_lines)
 
     # Legacy files are cleaned up remotely, not locally.
     legacy_line = next(line for line in output.splitlines() if "cases.jsonl" in line)
