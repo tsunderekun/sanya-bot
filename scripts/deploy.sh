@@ -5,6 +5,7 @@
 set -euo pipefail
 
 DEPLOY_HOST="${DEPLOY_HOST:-kunetska@192.168.1.106}"
+DEPLOY_SSH="${DEPLOY_SSH:-ssh}"
 DEPLOY_PATH="${DEPLOY_PATH:-/home/kunetska/sanya-bot}"
 DEPLOY_SERVICE="${DEPLOY_SERVICE:-sanya-bot.service}"
 DEPLOY_KEEP_BACKUPS="${DEPLOY_KEEP_BACKUPS:-5}"
@@ -59,6 +60,8 @@ Options:
 
 Environment:
   DEPLOY_HOST          SSH destination (default: kunetska@192.168.1.106)
+  DEPLOY_SSH           SSH client binary (default: ssh; use Windows ssh.exe
+                       from WSL if the Linux client has no keys)
   DEPLOY_PATH          Remote install path (default: /home/kunetska/sanya-bot)
   DEPLOY_SERVICE       systemd --user unit (default: sanya-bot.service)
   DEPLOY_KEEP_BACKUPS  Number of backups to keep on the server (default: 5)
@@ -77,13 +80,13 @@ quote() {
 run_remote() {
 	local script="$1"
 	if ((DRY_RUN)); then
-		printf '[dry-run] ssh %s bash -s <<'\''REMOTE'\''\n' "$DEPLOY_HOST"
+		printf '[dry-run] %s %s bash -s <<'\''REMOTE'\''\n' "$DEPLOY_SSH" "$DEPLOY_HOST"
 		printf '%s\n' "$script" | sed 's/^/[dry-run]   /'
 		printf '[dry-run] REMOTE\n'
 		return 0
 	fi
 	printf '%s\n' 'set -euo pipefail' "$script" |
-		ssh -o BatchMode=yes -- "$DEPLOY_HOST" bash -s
+		"$DEPLOY_SSH" -o BatchMode=yes -- "$DEPLOY_HOST" bash -s
 }
 
 # Like run_remote, but capture stdout (used for state checks).
@@ -93,7 +96,7 @@ remote_output() {
 		return 0
 	fi
 	printf '%s\n' 'set -euo pipefail' "$script" |
-		ssh -o BatchMode=yes -- "$DEPLOY_HOST" bash -s
+		"$DEPLOY_SSH" -o BatchMode=yes -- "$DEPLOY_HOST" bash -s | tr -d '\r'
 }
 
 run_local() {
@@ -153,12 +156,12 @@ archive_and_extract() {
 	local remote_tar="tar -xf - -C $(quote "$DEPLOY_PATH")"
 	log "Streaming git archive to $DEPLOY_HOST:$DEPLOY_PATH"
 	if ((DRY_RUN)); then
-		printf '[dry-run] git archive --format=tar HEAD | ssh %s %s\n' \
-			"$DEPLOY_HOST" "$(quote "$remote_tar")"
+		printf '[dry-run] git archive --format=tar HEAD | %s %s %s\n' \
+			"$DEPLOY_SSH" "$DEPLOY_HOST" "$(quote "$remote_tar")"
 		return 0
 	fi
 	git -C "$ROOT_DIR" archive --format=tar HEAD |
-		ssh -o BatchMode=yes -- "$DEPLOY_HOST" "$remote_tar"
+		"$DEPLOY_SSH" -o BatchMode=yes -- "$DEPLOY_HOST" "$remote_tar"
 }
 
 remove_legacy_files() {

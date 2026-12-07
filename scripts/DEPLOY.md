@@ -20,6 +20,7 @@ scripts/deploy.sh --rollback       # вернуть самый свежий бэ
 | Переменная | По умолчанию | Назначение |
 | --- | --- | --- |
 | `DEPLOY_HOST` | `kunetska@192.168.1.106` | SSH-адрес сервера. |
+| `DEPLOY_SSH` | `ssh` | SSH-клиент. Из WSL можно указать `/mnt/c/Windows/System32/OpenSSH/ssh.exe`, если у Linux-клиента нет ключей. |
 | `DEPLOY_PATH` | `/home/kunetska/sanya-bot` | Каталог установки на сервере. |
 | `DEPLOY_SERVICE` | `sanya-bot.service` | Пользовательская служба systemd. |
 | `DEPLOY_KEEP_BACKUPS` | `5` | Сколько последних бэкапов хранить. |
