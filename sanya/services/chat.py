@@ -6,7 +6,7 @@ import random
 import re
 from dataclasses import dataclass
 from time import monotonic
-from typing import Optional
+from typing import Awaitable, Callable, Optional
 
 import httpx
 from aiogram import Bot, types
@@ -1918,6 +1918,193 @@ async def _prepare_dialog(
     )
 
 
+def _build_retry_correction(
+    result: str,
+    raw: str,
+    *,
+    check_topic: bool,
+    safe: bool,
+    code_only: bool,
+    mode: Mode,
+    force_gpu_query: Optional[str],
+    fresh_joke: bool,
+    fresh_hint: bool,
+    advice_retry: bool,
+) -> tuple[str, bool]:
+    """Build the correction instruction for a rejected reply.
+
+    Returns the correction text and whether the reply ignored the current
+    topic; a deflected reply must be retried without the dialogue history.
+    """
+    deflected = bool(check_topic and _TOPIC_DEFLECTION.search(result))
+    if deflected:
+        correction = (
+            "Сразу ответь на текущую тему. Не перечисляй свои специализации. "
+            "Если не знаешь конкретной детали, скажи какой и помоги с остальным."
+        )
+    elif force_gpu_query:
+        correction = "Сократи ответ до 2–4 коротких строк без списков, всего до 500 символов."
+    elif mode is Mode.PROMPT:
+        sections = prompt_sections(raw)
+        missing = [
+            label
+            for key, label in (
+                ("positive", "Positive prompt:"),
+                ("negative", "Negative prompt:"),
+            )
+            if key not in sections
+        ]
+        correction = (
+            (f"Не удалось прочитать: {', '.join(missing)}. " if missing else "")
+            + "Верни обе непустые части целиком: Positive prompt: и Negative prompt:. "
+            "Обе части только на английском; переведи описание, не меняя детали. "
+            "Начни каждую с новой строки, без блока кода и без вступления."
+        )
+    elif mode is Mode.CODE:
+        correction = (
+            "Верни весь рабочий код одним закрытым блоком с указанием языка, без текста вокруг."
+            if code_only
+            else "Соблюди формат и закончи ответ целиком."
+        )
+    elif fresh_joke and not fresh_topic_reply_is_on_topic(result, is_hint=fresh_hint):
+        correction = (
+            "Панчлайн не прошёл проверку. Ответь одной короткой репликой по исходной "
+            "шутке: назови и обыграй предмет или конкретную деталь из неё, а не сам "
+            "разговор. Не отделывайся «вот как», не отвечай от третьего лица, не "
+            "оценивай шутку и не переводи её на собеседника."
+        )
+    elif advice_retry:
+        correction = (
+            "Сейчас это шутка или бытовая жалоба. Ответь одной-двумя короткими "
+            "репликами по ситуации; не добавляй диагностику, советы и списки проверок."
+        )
+    else:
+        correction = "Дай законченный ответ без служебных меток."
+    if safe:
+        correction += " Отвечай дружелюбно, без мата и подколов, не повторяй оскорбления."
+    return correction, deflected
+
+
+def _finalize_reply(
+    result: str,
+    sticker: bool,
+    *,
+    mode: Mode,
+    rofl: bool,
+    safe: bool,
+    query_text: str,
+    style: ReplyStyle,
+    force_gpu_query: Optional[str],
+    valid_result: Callable[[str], bool],
+) -> tuple[str, bool, bool]:
+    """Apply the post-generation guards and fallbacks.
+
+    Returns ``(result, sticker, suppress_auto_sticker)``.
+    """
+    suppress_auto_sticker = bool(
+        mode is Mode.CHAT
+        and re.search(
+            r"\b(?:кинь|кидай|кинуть)\s+(?:плотную|зигу|зигулю)\b", query_text, re.I
+        )
+    )
+    if suppress_auto_sticker:
+        result = (
+            "Не, такое не кидаю"
+            if style.tone == 0
+            else "Руку свою опусти клоун\nТут не цирк братан"
+        )
+    if mode is Mode.CHAT and SELF_HUMILIATION_CHECK.search(result):
+        suppress_auto_sticker = True
+        result = (
+            "Не, в это не играю"
+            if style.tone == 0
+            else "Че за фимозные фантазии\nСам с ними разбирайся"
+        )
+    if mode is Mode.CHAT and not rofl and not safe and unrequested_advice(result, query_text):
+        result = drop_unrequested_advice(result)
+    if not valid_result(result):
+        logging.warning("Reply render fallback mode=%s rofl=%s", mode.name, rofl)
+        sticker = False
+        suppress_auto_sticker = True
+        failure = CHAT_FALLBACK if safe else random.choice(CHAT_FAILURE_REPLIES)
+        result = {
+            Mode.CODE: "Скрипт целиком не собрался\nДавай разобьём задачу на части",
+            Mode.PROMPT: "Не получилось собрать обе части промпта на английском. Попробуй ещё раз.",
+        }.get(mode, failure)
+        if force_gpu_query:
+            result = "Не получилось собрать короткую оценку видеокарты. Попробуй ещё раз."
+    if safe and (suppress_auto_sticker or not safe_reply(result)):
+        result = (
+            "Не буду продолжать в таком тоне. Могу помочь с вопросом по существу."
+        )
+    elif safe and result == CHAT_FALLBACK:
+        result = "Не получилось собрать ответ. Попробуй ещё раз."
+    return result, sticker, suppress_auto_sticker
+
+
+async def _retry_with_pinned_facts(
+    generate: Callable[..., Awaitable[tuple[str, str | None, bool, str]]],
+    result: str,
+    emoji: str | None,
+    sticker: bool,
+    raw: str,
+    pinned: list,
+    search_context: str,
+) -> tuple[str, str | None, bool, str]:
+    """Repeat the reply once when it drops pinned facts."""
+    missing_pinned = missing_facts(result, pinned)
+    if not missing_pinned:
+        return result, emoji, sticker, raw
+    return await generate(
+        search_context,
+        "Ответ не прошёл проверку: не сохранил точные данные. "
+        "Повтори ответ и обязательно используй дословно: "
+        + "; ".join(missing_pinned)
+        + ". Время пиши цифрами в формате ЧЧ:ММ. "
+        "Не переименовывай зал и название и не задавай уточняющих вопросов.",
+        use_history=False,
+    )
+
+
+async def _maybe_search_again(
+    generate: Callable[..., Awaitable[tuple[str, str | None, bool, str]]],
+    ctx: _ReplyContext,
+    collected: _CollectedNotes,
+    dialog: _PreparedDialog,
+    result: str,
+    raw: str,
+    check_topic: bool,
+) -> tuple[str, str | None, bool, str] | None:
+    """Answer again from fresh search snippets when the reply looks uncertain.
+
+    Returns the regenerated reply with its search context, or ``None`` when the
+    second search pass does not apply.
+    """
+    if not (
+        collected.can_search
+        and not dialog.rofl
+        and not collected.search_query
+        and not ctx.is_proactive
+        and not ctx.image_desc
+        and not ctx.ocr_text
+        and not ctx.thread
+        and ctx.reply_to_id is None
+        and not BANTER_PATTERN.search(ctx.query_text)
+        and not (check_topic and _TOPIC_DEFLECTION.search(result))
+        and UNCERTAINTY_PATTERN.search(raw)
+        and (
+            "?" in ctx.query_text
+            or SEARCH_TRIGGER_PATTERN.search(ctx.query_text)
+        )
+    ):
+        return None
+    snippets = await lookup_snippets(ctx.query_text)
+    if not snippets:
+        return None
+    result, emoji, sticker, _ = await generate(snippets)
+    return result, emoji, sticker, snippets
+
+
 async def _generate_with_retries(
     ctx: _ReplyContext,
     collected: _CollectedNotes,
@@ -1935,17 +2122,11 @@ async def _generate_with_retries(
     insult = ctx.insult
     recall = ctx.recall
     thread = ctx.thread
-    image_desc = ctx.image_desc
-    ocr_text = ctx.ocr_text
-    is_proactive = ctx.is_proactive
-    reply_to_id = ctx.reply_to_id
     force_gpu_query = ctx.force_gpu_query
     force_search_query = ctx.force_search_query
     notes = collected.notes
     lore_question = collected.lore_question
     mode = collected.mode
-    search_query = collected.search_query
-    can_search = collected.can_search
     system_prompt = dialog.system_prompt
     code_only = dialog.code_only
     rofl = dialog.rofl
@@ -2000,17 +2181,9 @@ async def _generate_with_retries(
             search_context, correction, use_history=False
         )
     if pinned:
-        missing_pinned = missing_facts(result, pinned)
-        if missing_pinned:
-            result, emoji, sticker, raw = await generate(
-                search_context,
-                "Ответ не прошёл проверку: не сохранил точные данные. "
-                "Повтори ответ и обязательно используй дословно: "
-                + "; ".join(missing_pinned)
-                + ". Время пиши цифрами в формате ЧЧ:ММ. "
-                "Не переименовывай зал и название и не задавай уточняющих вопросов.",
-                use_history=False,
-            )
+        result, emoji, sticker, raw = await _retry_with_pinned_facts(
+            generate, result, emoji, sticker, raw, pinned, search_context
+        )
     check_topic = plain_chat and not (
         safe or rofl or insult or recall or lore_question or lore_requested
     )
@@ -2030,24 +2203,11 @@ async def _generate_with_retries(
         and unrequested_advice(result, query_text)
     )
 
-    if (
-        can_search
-        and not rofl
-        and not search_query
-        and not is_proactive
-        and not image_desc
-        and not ocr_text
-        and not thread
-        and reply_to_id is None
-        and not BANTER_PATTERN.search(query_text)
-        and not (check_topic and _TOPIC_DEFLECTION.search(result))
-        and UNCERTAINTY_PATTERN.search(raw)
-        and ("?" in query_text or SEARCH_TRIGGER_PATTERN.search(query_text))
-    ):
-        snippets = await lookup_snippets(query_text)
-        if snippets:
-            search_context = snippets
-            result, emoji, sticker, _ = await generate(search_context)
+    searched = await _maybe_search_again(
+        generate, ctx, collected, dialog, result, raw, check_topic
+    )
+    if searched is not None:
+        result, emoji, sticker, search_context = searched
     if not valid_result(result) or advice_retry or (safe and not safe_reply(result)):
         logging.info(
             "Reply render rejected mode=%s rofl=%s empty_raw=%s; retrying",
@@ -2055,97 +2215,32 @@ async def _generate_with_retries(
             rofl,
             not raw.strip(),
         )
-        deflected = bool(check_topic and _TOPIC_DEFLECTION.search(result))
-        if deflected:
-            correction = (
-                "Сразу ответь на текущую тему. Не перечисляй свои специализации. "
-                "Если не знаешь конкретной детали, скажи какой и помоги с остальным."
-            )
-        elif force_gpu_query:
-            correction = "Сократи ответ до 2–4 коротких строк без списков, всего до 500 символов."
-        elif mode is Mode.PROMPT:
-            sections = prompt_sections(raw)
-            missing = [
-                label
-                for key, label in (
-                    ("positive", "Positive prompt:"),
-                    ("negative", "Negative prompt:"),
-                )
-                if key not in sections
-            ]
-            correction = (
-                (f"Не удалось прочитать: {', '.join(missing)}. " if missing else "")
-                + "Верни обе непустые части целиком: Positive prompt: и Negative prompt:. "
-                "Обе части только на английском; переведи описание, не меняя детали. "
-                "Начни каждую с новой строки, без блока кода и без вступления."
-            )
-        elif mode is Mode.CODE:
-            correction = (
-                "Верни весь рабочий код одним закрытым блоком с указанием языка, без текста вокруг."
-                if code_only
-                else "Соблюди формат и закончи ответ целиком."
-            )
-        elif fresh_joke and not fresh_topic_reply_is_on_topic(
-            result, is_hint=fresh_hint
-        ):
-            correction = (
-                "Панчлайн не прошёл проверку. Ответь одной короткой репликой по исходной "
-                "шутке: назови и обыграй предмет или конкретную деталь из неё, а не сам "
-                "разговор. Не отделывайся «вот как», не отвечай от третьего лица, не "
-                "оценивай шутку и не переводи её на собеседника."
-            )
-        elif advice_retry:
-            correction = (
-                "Сейчас это шутка или бытовая жалоба. Ответь одной-двумя короткими "
-                "репликами по ситуации; не добавляй диагностику, советы и списки проверок."
-            )
-        else:
-            correction = "Дай законченный ответ без служебных меток."
-        if safe:
-            correction += (
-                " Отвечай дружелюбно, без мата и подколов, не повторяй оскорбления."
-            )
+        correction, deflected = _build_retry_correction(
+            result,
+            raw,
+            check_topic=check_topic,
+            safe=safe,
+            code_only=code_only,
+            mode=mode,
+            force_gpu_query=force_gpu_query,
+            fresh_joke=fresh_joke,
+            fresh_hint=fresh_hint,
+            advice_retry=advice_retry,
+        )
         result, emoji, sticker, _ = await generate(
             search_context, correction, use_history=not deflected
         )
-    suppress_auto_sticker = bool(
-        mode is Mode.CHAT
-        and re.search(
-            r"\b(?:кинь|кидай|кинуть)\s+(?:плотную|зигу|зигулю)\b", query_text, re.I
-        )
+    result, sticker, suppress_auto_sticker = _finalize_reply(
+        result,
+        sticker,
+        mode=mode,
+        rofl=rofl,
+        safe=safe,
+        query_text=query_text,
+        style=style,
+        force_gpu_query=force_gpu_query,
+        valid_result=valid_result,
     )
-    if suppress_auto_sticker:
-        result = (
-            "Не, такое не кидаю"
-            if style.tone == 0
-            else "Руку свою опусти клоун\nТут не цирк братан"
-        )
-    if mode is Mode.CHAT and SELF_HUMILIATION_CHECK.search(result):
-        suppress_auto_sticker = True
-        result = (
-            "Не, в это не играю"
-            if style.tone == 0
-            else "Че за фимозные фантазии\nСам с ними разбирайся"
-        )
-    if mode is Mode.CHAT and not rofl and not safe and unrequested_advice(result, query_text):
-        result = drop_unrequested_advice(result)
-    if not valid_result(result):
-        logging.warning("Reply render fallback mode=%s rofl=%s", mode.name, rofl)
-        sticker = False
-        suppress_auto_sticker = True
-        failure = CHAT_FALLBACK if safe else random.choice(CHAT_FAILURE_REPLIES)
-        result = {
-            Mode.CODE: "Скрипт целиком не собрался\nДавай разобьём задачу на части",
-            Mode.PROMPT: "Не получилось собрать обе части промпта на английском. Попробуй ещё раз.",
-        }.get(mode, failure)
-        if force_gpu_query:
-            result = "Не получилось собрать короткую оценку видеокарты. Попробуй ещё раз."
-    if safe and (suppress_auto_sticker or not safe_reply(result)):
-        result = (
-            "Не буду продолжать в таком тоне. Могу помочь с вопросом по существу."
-        )
-    elif safe and result == CHAT_FALLBACK:
-        result = "Не получилось собрать ответ. Попробуй ещё раз."
     return _GeneratedReply(
         result=result,
         emoji=emoji,
