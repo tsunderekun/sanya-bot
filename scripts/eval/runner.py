@@ -315,8 +315,17 @@ async def _seed(db: Database, case: Case, chat_id: int) -> None:
     if lore:
         await db.run(Repository.set_chat_lore, chat_id, "Eval chat", lore)
 
-    mode = "safe" if setup.get("safe_mode") else "normal"
+    mode = setup.get("reply_mode")
+    if mode is None:
+        # Legacy alias: safe_mode predates reply_mode and only distinguishes
+        # safe from normal.
+        mode = "safe" if setup.get("safe_mode") else "normal"
     await db.run(Repository.set_chat_reply_mode, chat_id, mode)
+
+    for axis, key in (("tone", "tone"), ("lore", "lore_level")):
+        level = setup.get(key)
+        if level is not None:
+            await db.run(Repository.set_chat_reply_level, chat_id, axis, level)
 
     # initialize() seeds base kents on a fresh DB; restore is a cheap safety net
     # for layouts created before the lore tables existed.

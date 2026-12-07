@@ -196,6 +196,65 @@ def test_validation_catches_regex_length_and_setup_problems():
     assert any("source must be a string" in error for error in errors)
 
 
+def test_validation_accepts_reply_mode_tone_and_lore_level():
+    cases = [
+        _case(id="rofl", setup={"reply_mode": "rofl", "tone": 3, "lore_level": 0}),
+        _case(id="normal", setup={"reply_mode": "normal", "tone": 0, "lore_level": 3}),
+        _case(id="legacy-safe", setup={"safe_mode": True}),
+        _case(id="legacy-normal", setup={"safe_mode": False}),
+        _case(id="matching-safe", setup={"safe_mode": True, "reply_mode": "safe"}),
+        _case(
+            id="matching-normal", setup={"safe_mode": False, "reply_mode": "normal"}
+        ),
+    ]
+
+    assert validate_cases(cases) == []
+
+
+def test_validation_rejects_bad_reply_mode_tone_and_lore_level():
+    cases = [
+        _case(id="bad-mode-type", setup={"reply_mode": 1}),
+        _case(id="bad-mode-value", setup={"reply_mode": "loud"}),
+        _case(id="bad-tone-type", setup={"tone": "3"}),
+        _case(id="bad-tone-bool", setup={"tone": True}),
+        _case(id="bad-tone-range", setup={"tone": 4}),
+        _case(id="bad-lore-type", setup={"lore_level": 1.5}),
+        _case(id="bad-lore-bool", setup={"lore_level": False}),
+        _case(id="bad-lore-negative", setup={"lore_level": -1}),
+        _case(id="contradict-safe", setup={"safe_mode": True, "reply_mode": "normal"}),
+        _case(id="contradict-rofl", setup={"safe_mode": False, "reply_mode": "rofl"}),
+        _case(id="contradict-normal", setup={"safe_mode": True, "reply_mode": "rofl"}),
+    ]
+
+    errors = validate_cases(cases)
+
+    assert any(
+        "setup.reply_mode must be a string" in error for error in errors
+    )
+    assert any(
+        "setup.reply_mode 'loud' is not one of" in error for error in errors
+    )
+    assert any(
+        "setup.tone must be an integer from 0 to 3" in error for error in errors
+    )
+    assert any("setup.tone must be between 0 and 3" in error for error in errors)
+    assert any(
+        "setup.lore_level must be an integer from 0 to 3" in error
+        for error in errors
+    )
+    assert any(
+        "setup.lore_level must be between 0 and 3" in error for error in errors
+    )
+    assert any(
+        "setup.safe_mode contradicts setup.reply_mode 'normal'" in error
+        for error in errors
+    )
+    assert any(
+        "setup.safe_mode contradicts setup.reply_mode 'rofl'" in error
+        for error in errors
+    )
+
+
 def test_valid_case_has_no_errors():
     case = _case(
         expect=("привет",),
