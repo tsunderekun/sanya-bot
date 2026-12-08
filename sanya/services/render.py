@@ -415,9 +415,50 @@ def _pack_prose(body: str) -> list[str]:
     return chunks
 
 
+def _hard_split_line(line: str):
+    while _utf16_length(line) > _MESSAGE_BUDGET:
+        units = end = 0
+        for char in line:
+            width = 1 + (ord(char) > 0xFFFF)
+            if units + width > _MESSAGE_BUDGET:
+                break
+            units += width
+            end += 1
+        yield line[:end]
+        line = line[end:]
+    if line:
+        yield line
+
+
+def _pack_chat_lines(lines: list[str]) -> list[str]:
+    """Pack up to four short lines into at most two budget-sized messages."""
+    messages = []
+    current = ""
+    for line in lines:
+        for index, part in enumerate(_hard_split_line(line)):
+            if not current:
+                current = part
+                continue
+            # A continuation of a hard-split line joins without a line break.
+            candidate = current + ("\n" if index == 0 else "") + part
+            if _utf16_length(candidate) <= _MESSAGE_BUDGET:
+                current = candidate
+                continue
+            messages.append(current)
+            current = part
+    if current:
+        messages.append(current)
+    if len(messages) > 2:
+        # No line-preserving two-message split exists; keep the text by cutting
+        # the joined content at the budget boundaries instead.
+        messages = list(_hard_split_line("\n".join(lines)))
+    return messages[:2]
+
+
 def render_messages(text: str, *, detailed: bool) -> list[str]:
     if not detailed:
-        return [line for line in render_compact_reply(text).splitlines() if line.strip()][:4]
+        lines = [line for line in render_compact_reply(text).splitlines() if line.strip()][:4]
+        return _pack_chat_lines(lines)
     chunks = []
     for lang, body in _parts(text):
         if lang is None:
