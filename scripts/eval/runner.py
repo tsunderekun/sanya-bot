@@ -442,6 +442,8 @@ async def run_case(
     status = "ok"
     error: str | None = None
     photo_caption = ""
+    reply_text = ""
+    message = None
 
     setup = dict(case.setup or {})
     evidence = _search_evidence(setup)
@@ -526,6 +528,11 @@ async def run_case(
                         caption = bot.send_photo.await_args.kwargs.get("caption")
                         if isinstance(caption, str):
                             photo_caption = html.unescape(caption)
+                    if message is not None and message.reply.await_count:
+                        call = message.reply.await_args_list[-1]
+                        raw_reply = call.args[0] if call.args else call.kwargs.get("text")
+                        if isinstance(raw_reply, str):
+                            reply_text = html.unescape(raw_reply)
     except (TimeoutError, httpx.TimeoutException) as exc:
         status = "timeout"
         error = f"{type(exc).__name__}: {exc}"
@@ -540,7 +547,7 @@ async def run_case(
                 pass
 
     # Booru/pic answers are the photo caption; text cases keep priority.
-    text = capture.texts[-1] if capture.texts else photo_caption
+    text = capture.texts[-1] if capture.texts else (photo_caption or reply_text)
     llm_calls = [dict(call) for call in (getattr(llm, "calls", None) or [])]
     retries = max(0, len(llm_calls) - 1)
 
