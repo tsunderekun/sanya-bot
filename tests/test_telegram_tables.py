@@ -57,7 +57,7 @@ class TableTests(unittest.IsolatedAsyncioTestCase):
     def test_formats_markdown_without_tables_and_escapes_html(self):
         text = "**Плюсы:**\n* `x < 5` & *быстро*\n***\n1. **Итог** <tag>"
         expected = ["<b>Плюсы:</b>", "• <code>x &lt; 5</code> &amp; <i>быстро</i>", "1. <b>Итог</b> &lt;tag&gt;"]
-        self.assertEqual(render_messages(text, detailed=False), expected)
+        self.assertEqual(render_messages(text, detailed=False), ["\n".join(expected)])
         self.assertEqual(render_messages(text, detailed=True), ["\n".join(expected)])
         self.assertEqual(render_messages("***\n\n**Итог**", detailed=True), ["<b>Итог</b>"])
 

@@ -158,7 +158,10 @@ class GenerationTests(unittest.IsolatedAsyncioTestCase):
         self.assertTrue(valid_output("```prompt\npony, moon\n```\nNegative prompt: blur", Mode.PROMPT))
         chat, emoji, sticker = clean_response("держи вот братан!\nмысль теперь закончена. [стикер: 😱]\n```prompt\nsecret\n```", Mode.CHAT)
         self.assertEqual((chat, emoji, sticker), ("Держи вот братан\nМысль теперь закончена", "😱", True))
-        self.assertEqual(len(render_messages(chat, detailed=False)), 2)
+        self.assertEqual(
+            render_messages(chat, detailed=False),
+            ["Держи вот братан\nМысль теперь закончена"],
+        )
         self.assertFalse(valid_output("```python\nfor x in:\n```", Mode.CODE))
 
     def test_render_accepts_labeled_prompt_sections(self):
@@ -192,12 +195,43 @@ class GenerationTests(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(
             render_messages(clean, detailed=False),
             [
-                "Райзены норм работают конечно",
-                "Зависит от того что ты в них хочешь запихнуть",
-                "Если просто гейминг то они топчик",
+                "Райзены норм работают конечно\n"
+                "Зависит от того что ты в них хочешь запихнуть\n"
+                "Если просто гейминг то они топчик"
             ],
         )
         self.assertEqual((emoji, sticker), ("😁", True))
+
+    def test_short_chat_lines_are_packed_into_one_message(self):
+        for lines in (["Раз", "Два"], ["Раз", "Два", "Три"]):
+            with self.subTest(lines=lines):
+                self.assertEqual(
+                    render_messages("\n".join(lines), detailed=False),
+                    ["\n".join(lines)],
+                )
+
+    def test_chat_line_cap_keeps_four_lines_in_one_message(self):
+        lines = [f"Строка {index}" for index in range(1, 6)]
+        self.assertEqual(
+            render_messages("\n".join(lines), detailed=False),
+            ["\n".join(lines[:4])],
+        )
+
+    def test_long_chat_lines_split_across_two_messages_without_loss(self):
+        first = "a" * 2400
+        second = "b" * 2400
+        rendered = render_messages(f"{first}\n{second}", detailed=False)
+        self.assertEqual(rendered, [first, second])
+        self.assertEqual("\n".join(rendered), f"{first}\n{second}")
+
+    def test_detailed_mode_keeps_existing_chunking(self):
+        paragraph = "😀" * 1000
+        self.assertEqual(
+            render_messages(
+                f"Начало\n\n{paragraph}\n\n{paragraph}\n\nКонец", detailed=True
+            ),
+            [f"Начало\n\n{paragraph}", f"{paragraph}\n\nКонец"],
+        )
 
     def test_render_preserves_literal_slashes(self):
         for reply in (
