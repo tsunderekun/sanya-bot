@@ -21,7 +21,7 @@ ENV/
 # Chat dumps and sensitive data
 result.json
 *.jsonl
-!scripts/eval/cases_v12.jsonl
+!scripts/eval/cases_v13.jsonl
 
 # Temporary & test files
 1

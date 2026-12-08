@@ -371,6 +371,10 @@ async def _seed(db: Database, case: Case, chat_id: int) -> None:
     if lore:
         await db.run(Repository.set_chat_lore, chat_id, "Eval chat", lore)
 
+    for item in setup.get("chat_words") or []:
+        word, _, meaning = str(item).partition("=")
+        await db.run(Repository.add_chat_word, chat_id, word.strip(), meaning.strip())
+
     mode = setup.get("reply_mode")
     if mode is None:
         # Legacy alias: safe_mode predates reply_mode and only distinguishes

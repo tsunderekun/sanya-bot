@@ -47,7 +47,12 @@ from ..prompts import (
 )
 from ..reply_style import ChatReplySettings, ReplyStyle
 from ..repository import Repository
-from ..vocabulary import builtin_definition, custom_definition, select_words
+from ..vocabulary import (
+    DICTIONARY_REQUEST,
+    builtin_definition,
+    custom_definition,
+    select_words,
+)
 from .announcement_facts import (
     collect_pinned_facts,
     missing_facts,
@@ -1822,11 +1827,13 @@ async def _collect_notes(ctx: _ReplyContext) -> _CollectedNotes | None:
         mode = Mode.DETAIL
         search_query = ""
         can_search = False
-    elif (style.lore or lore_requested) and (
+    dictionary_question = bool(DICTIONARY_REQUEST.search(query_text))
+    if (style.lore or lore_requested or dictionary_question) and (
         custom_words := select_words(
             word_rows,
             query_text,
             rofl=bool(style.lore) and (rofl or style.lore >= 2),
+            explicit=dictionary_question,
         )
     ):
         notes.append(

@@ -32,6 +32,16 @@ BUILTIN_WORDS = (
     ("гарантия до порога", "шутка после продажи, не условие сделки"),
     ("ухрап", "вырубился спать"),
     ("срать", "в контексте Дискорда — зависать в войсе или играть в кооператив"),
+    ("меня ебут или сосал", "фраза Сани в кс после смерти или фейла"),
+    ("не хуйня", "норм, не ерунда"),
+)
+
+
+DICTIONARY_REQUEST = re.compile(
+    r"(?:какие|что|назови|перечисли|напомни|скажи)\s+(?:у\s+тебя\s+)?"
+    r"(?:фразы|слова|выражения|словечки)|(?:из|по)\s+словар|"
+    r"твои\s+фразы|как\s+ты\s+(?:обычно\s+)?говоришь",
+    re.I,
 )
 
 
@@ -59,8 +69,11 @@ def valid_meaning(meaning: str) -> bool:
     return 0 < len(meaning) <= 160 and meaning.isprintable()
 
 
-def select_words(rows, text: str, *, rofl: bool) -> list[tuple[str, str]]:
+def select_words(
+    rows, text: str, *, rofl: bool, explicit: bool = False
+) -> list[tuple[str, str]]:
     text = word_key(text)
+    query_tokens = set(re.findall(r"[^\W_]+", text))
     found, other = [], []
     for row in rows:
         destination = (
@@ -69,6 +82,13 @@ def select_words(rows, text: str, *, rofl: bool) -> list[tuple[str, str]]:
             else other
         )
         destination.append((row["word"], row["meaning"]))
+    if explicit:
+        def score(item: tuple[str, str]) -> int:
+            haystack = word_key(f"{item[0]} {item[1]}")
+            return len(query_tokens & set(re.findall(r"[^\W_]+", haystack)))
+
+        ranked = sorted(other, key=score, reverse=True)
+        return (found + ranked)[:6]
     return (found + (other[:4] if rofl else []))[:6]
 
 

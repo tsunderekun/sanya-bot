@@ -13,7 +13,7 @@ from functools import lru_cache
 from pathlib import Path
 from typing import Any
 
-DEFAULT_CASES_PATH = Path(__file__).with_name("cases_v12.jsonl")
+DEFAULT_CASES_PATH = Path(__file__).with_name("cases_v13.jsonl")
 
 VALID_MODES = frozenset({"chat", "detail", "code", "prompt"})
 VALID_CHAT_TYPES = frozenset({"private", "supergroup"})
@@ -24,6 +24,7 @@ SETUP_KEYS = frozenset(
         "author_username",
         "author_first_name",
         "chat_lore",
+        "chat_words",
         "safe_mode",
         "force_gpu_query",
         "force_search_query",
