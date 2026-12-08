@@ -1678,6 +1678,24 @@ def _strip_old_self_facts(notes: list[str]) -> list[str]:
     return cleaned
 
 
+_SELF_FACT_STATEMENT = re.compile(
+    r"\bя\s+(?:вообще\s+|больше\s+|сейчас\s+)?"
+    r"(?:люблю|не\s+люблю|ненавижу|предпочитаю|обожаю)\s+([^\n.!?]{2,80})",
+    re.I,
+)
+
+
+def _latest_self_fact(history: list[dict]) -> str:
+    for row in reversed(history):
+        if row.get("role") != "user":
+            continue
+        text = str(row.get("content") or "")
+        match = _SELF_FACT_STATEMENT.search(text)
+        if match:
+            return match.group(0).strip()
+    return ""
+
+
 def _has_kent_lore_note(notes: list[str]) -> bool:
     return any(
         note.startswith("Лор конфы")
@@ -1829,8 +1847,6 @@ async def _collect_notes(ctx: _ReplyContext) -> _CollectedNotes | None:
         force_gpu=bool(ctx.force_gpu_query),
         safe=ctx.safe,
     )
-    if plan.history_authoritative:
-        notes = _strip_old_self_facts(notes)
     return _CollectedNotes(
         notes=notes,
         lore_question=lore_question,
@@ -1961,6 +1977,12 @@ async def _prepare_dialog(
             }
             for row in rows
         ]
+        if collected.plan.history_authoritative:
+            fact = _latest_self_fact(history)
+            if fact:
+                collected.notes = _strip_old_self_facts(collected.notes) + [
+                    f"Из текущей переписки: {fact}"
+                ]
 
     if mode is Mode.DETAIL and not (
         force_search_query or force_gpu_query or lore_question or is_proactive
