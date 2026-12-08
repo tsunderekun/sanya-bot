@@ -873,6 +873,14 @@ class CommandDispatchTests(unittest.IsolatedAsyncioTestCase):
         self.assertIn("kind=booru", result["text"])
         self.assertIn("force_booru_query='booru mlp solo'", result["text"])
 
+    async def test_slop_command_enqueues_slop_query(self):
+        result = await self._run("slop", "/slop landscape, general")
+
+        self.assertEqual(result["status"], "ok")
+        self.assertIn("kind=slop", result["text"])
+        self.assertIn("force_booru_query='landscape, general'", result["text"])
+        self.assertIn("slop=True", result["text"])
+
     async def test_booru_without_args_replies_with_hint(self):
         result = await self._run("booru", "/booru")
 

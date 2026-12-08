@@ -40,7 +40,10 @@ def test_real_dataset_loads_and_validates():
 
 def test_real_dataset_avoids_slash_commands():
     for case in load_cases(DEFAULT_CASES_PATH):
-        assert not case.messages[-1].lstrip().startswith("/"), case.id
+        if case.command:
+            assert case.messages[-1].lstrip().startswith("/"), case.id
+        else:
+            assert not case.messages[-1].lstrip().startswith("/"), case.id
 
 
 def test_real_dataset_rules_catch_samples():
