@@ -51,7 +51,7 @@ python -m scripts.eval.cli run --base-url http://127.0.0.1:11435
 
 ## Добавить кейс
 
-Добавьте строку в `scripts/eval/cases_v5.jsonl`:
+Добавьте строку в `scripts/eval/cases_v6.jsonl`:
 
 ```json
 {"id":"short_name","mode":"chat","chat_type":"private","messages":["..."],"expect":["..."],"forbid":["..."],"source":"ROADMAP.md:..."}
@@ -117,14 +117,14 @@ python -m scripts.eval.cli index --dir artifacts/eval --out artifacts/eval/INDEX
 
 ```bash
 python -m scripts.eval.cli coverage --print
-python -m scripts.eval.cli coverage --cases scripts/eval/cases_v5.jsonl \
+python -m scripts.eval.cli coverage --cases scripts/eval/cases_v6.jsonl \
   --out artifacts/eval/coverage.md
 ```
 
 Чтобы пустые срезы роняли проверку, добавьте `--fail-on-gaps`:
 
 ```bash
-python -m scripts.eval.cli coverage --cases scripts/eval/cases_v5.jsonl \
+python -m scripts.eval.cli coverage --cases scripts/eval/cases_v6.jsonl \
   --fail-on-gaps
 ```
 
