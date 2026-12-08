@@ -842,3 +842,120 @@ class GitShaTests(unittest.TestCase):
 
 if __name__ == "__main__":
     unittest.main()
+
+
+class CommandDispatchTests(unittest.IsolatedAsyncioTestCase):
+    async def _run(self, command, text, **overrides):
+        case = make_case(messages=(text,), command=command, **overrides)
+        return await run_case(case, RunConfig(), 42, llm=FakeLLM([]))
+
+    async def test_search_command_enqueues_search_query(self):
+        result = await self._run("search", "/s 4070 авито")
+
+        self.assertEqual(result["status"], "ok")
+        self.assertEqual(
+            result["text"],
+            "enqueue kind=search force_search_query='4070 авито'",
+        )
+        self.assertEqual(result["llm_calls"], [])
+
+    async def test_pic_command_enqueues_image_query(self):
+        result = await self._run("pic", "/pic микротик")
+
+        self.assertEqual(result["status"], "ok")
+        self.assertIn("kind=image", result["text"])
+        self.assertIn("force_image_query='микротик'", result["text"])
+
+    async def test_pic_with_booru_word_enqueues_booru(self):
+        result = await self._run("pic", "/pic booru mlp solo")
+
+        self.assertEqual(result["status"], "ok")
+        self.assertIn("kind=booru", result["text"])
+        self.assertIn("force_booru_query='booru mlp solo'", result["text"])
+
+    async def test_booru_without_args_replies_with_hint(self):
+        result = await self._run("booru", "/booru")
+
+        self.assertEqual(result["status"], "ok")
+        self.assertTrue(result["text"].startswith("Напиши че искать на буру/р34"))
+
+    async def test_code_command_enqueues_code_generation(self):
+        result = await self._run("code", "/код Python сортировка")
+
+        self.assertEqual(result["status"], "ok")
+        self.assertIn("kind=code", result["text"])
+        self.assertIn("Python сортировка", result["text"])
+
+    async def test_prompt_command_enqueues_prompt_generation(self):
+        result = await self._run("prompt", "/промпт пони трамвай")
+
+        self.assertEqual(result["status"], "ok")
+        self.assertIn("kind=prompt", result["text"])
+        self.assertIn("пони трамвай", result["text"])
+
+    async def test_gpu_command_enqueues_gpu_review(self):
+        result = await self._run("gpu", "/оцени RTX 3070")
+
+        self.assertEqual(result["status"], "ok")
+        self.assertIn("kind=gpu_review", result["text"])
+        self.assertIn("force_gpu_query='RTX 3070'", result["text"])
+
+    async def test_help_command_returns_reply(self):
+        result = await self._run("help", "/help")
+
+        self.assertEqual(result["status"], "ok")
+        self.assertTrue(result["text"].strip())
+        self.assertIn("Справка", result["text"])
+
+    async def test_idea_command_asks_for_confirmation(self):
+        result = await self._run("idea", "/идея")
+
+        self.assertEqual(result["status"], "ok")
+        self.assertIn("Идея может быть откровенной", result["text"])
+
+    async def test_unknown_command_becomes_error(self):
+        result = await self._run("nope", "/nope")
+
+        self.assertEqual(result["status"], "error")
+        self.assertIn("unknown eval command", result["error"])
+
+    async def test_command_in_supergroup_is_used_verbatim(self):
+        case = make_case(
+            chat_type="supergroup", messages=("/s 4070 авито",), command="search"
+        )
+
+        self.assertEqual(runner._incoming_text(case), "/s 4070 авито")
+
+
+class CommandResultTextTests(unittest.TestCase):
+    def test_queue_item_wins_and_drops_none_and_prefetched(self):
+        queue = runner.FakeRequestQueue()
+        queue.items.append(
+            {
+                "force_search_query": "4070 авито",
+                "prefetched_search": object(),
+                "is_proactive": None,
+            }
+        )
+        message = SimpleNamespace()
+
+        text = runner._command_result_text(queue, message)
+
+        self.assertEqual(text, "enqueue kind=search force_search_query='4070 авито'")
+
+    def test_falls_back_to_last_reply(self):
+        message = SimpleNamespace(
+            reply=AsyncMock(), answer=AsyncMock()
+        )
+        message.reply.return_value = SimpleNamespace()
+        queue = runner.FakeRequestQueue()
+
+        # await_count stays zero on a plain AsyncMock until it is awaited.
+        self.assertEqual(runner._command_result_text(queue, message), "")
+
+        async def exercise():
+            await message.reply("старое")
+            await message.reply("новое")
+            return runner._command_result_text(queue, message)
+
+        self.assertEqual(asyncio.run(exercise()), "новое")

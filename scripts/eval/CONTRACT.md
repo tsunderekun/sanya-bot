@@ -29,6 +29,7 @@ class Case:
     flaky: bool = False       # стохастический кейс: в отчёте есть, в гейт не входит
     allow_empty: bool = False # пустой ответ — допустимый исход (например, safe mode)
     setup: dict[str, Any] = field(default_factory=dict)
+    command: str | None = None # слэш-команда вместо чат-пайплайна
 ```
 
 `setup` (все ключи опциональны): `author_notes: str`, `author_username: str`,
@@ -38,6 +39,29 @@ class Case:
 запятую или перевод строки), `booru_art: bool`, `image_art: bool`,
 `reply_mode: str` (`normal` | `rofl` | `safe`), `tone: int` (0..3),
 `lore_level: int` (0..3), `safe_mode: bool` (легаси-алиас).
+
+`command` — необязательное имя слэш-команды. Когда оно задано, раннер не
+вызывает `process_chat_message`, а диспетчеризует настоящий хендлер:
+
+| `command` | хендлер | что проверяет |
+|---|---|---|
+| `search` | `sanya.handlers.media.cmd_search` | `force_search_query` |
+| `pic` | `sanya.handlers.media.cmd_pic` | `force_image_query` или `force_booru_query` (если в аргументах есть `booru`/`r34`/…) |
+| `booru` | `sanya.handlers.media.cmd_booru` | `force_booru_query` |
+| `code` | `sanya.handlers.media.cmd_code` | `force_generation=(Mode.CODE, …)` |
+| `prompt` | `sanya.handlers.media.cmd_prompt` | `force_generation=(Mode.PROMPT, …)` |
+| `idea` | `sanya.handlers.media.cmd_prompt_idea` | текст подтверждения |
+| `gpu` | `sanya.handlers.hardware.cmd_gpu_review` | `force_gpu_query` |
+| `help` | `sanya.handlers.help_pages.cmd_help` | текст справки |
+
+Последняя реплика `messages` передаётся хендлеру дословно, без префикса
+упоминания бота. `Requests` подменяется `FakeRequestQueue`, который копит
+kwargs `enqueue` и возвращает `EnqueueResult.ACCEPTED`, `db` — настоящая
+временная SQLite. Если `queue.items` непуст, оцениваемый `text` — строка
+`enqueue kind=<Request.kind>` плюс все непустые enqueue-kwargs (кроме
+`prefetched_search`); иначе — последний текст `message.reply`/`message.answer`.
+Неизвестный `command` даёт `status: error`. Валидация требует непустую строку,
+если поле присутствует.
 
 `safe_mode` применяется только при отсутствии `reply_mode`: `true` означает
 `"safe"`, `false` — `"normal"`. Если заданы оба ключа и они расходятся,
@@ -101,7 +125,7 @@ async def run_case(case: Case, config: RunConfig, seed: int) -> dict
 async def run_cases(cases: list[Case], config: RunConfig) -> dict
 ```
 
-`run_case` использует настоящий `process_chat_message` с временной SQLite, фейковым `Bot` и `Message`, а `send_burst_messages` подменяет, чтобы поймать отправленный текст. Статус `empty` сохраняется для пустого ответа и при `allow_empty: true`; в этом случае `quality.passed=True` и есть `quality.empty_allowed=True`. Возвращает:
+`run_case` использует настоящий `process_chat_message` с временной SQLite, фейковым `Bot` и `Message`, а `send_burst_messages` подменяет, чтобы поймать отправленный текст. Для кейса с `command` вместо пайплайна вызывается соответствующий хендлер с `FakeRequestQueue`; LLM не вызывается, `llm_calls` пуст, `retries = 0`, а `text` строится из очереди или реплики. Статус `empty` сохраняется для пустого ответа и при `allow_empty: true`; в этом случае `quality.passed=True` и есть `quality.empty_allowed=True`. Возвращает:
 ```python
 {
   "id": str,

@@ -53,6 +53,7 @@ CASE_KEYS = frozenset(
         "flaky",
         "allow_empty",
         "setup",
+        "command",
     }
 )
 
@@ -75,6 +76,9 @@ class Case:
     flaky: bool = False  # stochastic case: tracked, but not a release gate
     allow_empty: bool = False  # an empty reply is a valid outcome
     setup: dict[str, Any] = field(default_factory=dict)
+    # Slash-command handler to invoke instead of the chat pipeline:
+    # search | pic | booru | code | prompt | idea | gpu | help.
+    command: str | None = None
 
 
 @lru_cache(maxsize=1024)
@@ -121,6 +125,9 @@ def load_cases(path: Path) -> list[Case]:
             setup = raw.get("setup") or {}
             if not isinstance(setup, dict):
                 raise ValueError(f"{where}: 'setup' must be a JSON object")
+            command = raw.get("command")
+            if command is not None and not isinstance(command, str):
+                raise ValueError(f"{where}: 'command' must be a string")
             cases.append(
                 Case(
                     id=raw["id"],
@@ -141,6 +148,7 @@ def load_cases(path: Path) -> list[Case]:
                     flaky=bool(raw.get("flaky", False)),
                     allow_empty=raw.get("allow_empty", False),
                     setup=setup,
+                    command=command,
                 )
             )
     return cases
@@ -209,6 +217,13 @@ def validate_cases(cases: list[Case]) -> list[str]:
 
         if not isinstance(case.allow_empty, bool):
             errors.append(f"case {case_id}: allow_empty must be a bool")
+
+        if case.command is not None and (
+            not isinstance(case.command, str) or not case.command.strip()
+        ):
+            errors.append(
+                f"case {case_id}: command must be a non-empty string when present"
+            )
 
         if not isinstance(case.setup, dict):
             errors.append(f"case {case_id}: setup must be a dict")

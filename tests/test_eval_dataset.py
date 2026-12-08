@@ -499,3 +499,66 @@ def test_validation_rejects_bad_search_and_media_fixture_keys():
         assert any(
             f"setup.{key} must be a bool" in error for error in errors
         ), key
+
+
+def test_load_cases_parses_command(tmp_path: Path):
+    path = tmp_path / "cases.jsonl"
+    rows = [
+        {
+            "id": "search-command",
+            "mode": "chat",
+            "chat_type": "private",
+            "messages": ["/s 4070 авито"],
+            "command": "search",
+        },
+        {
+            "id": "no-command",
+            "mode": "chat",
+            "chat_type": "private",
+            "messages": ["привет"],
+        },
+    ]
+    path.write_text(
+        "\n".join(json.dumps(row, ensure_ascii=False) for row in rows) + "\n",
+        encoding="utf-8",
+    )
+
+    cases = load_cases(path)
+
+    assert [case.command for case in cases] == ["search", None]
+    assert validate_cases(cases) == []
+
+
+def test_load_cases_rejects_non_string_command(tmp_path: Path):
+    path = tmp_path / "cases.jsonl"
+    payload = {
+        "id": "bad-command",
+        "mode": "chat",
+        "chat_type": "private",
+        "messages": ["/s тест"],
+        "command": 5,
+    }
+    path.write_text(json.dumps(payload) + "\n", encoding="utf-8")
+
+    with pytest.raises(ValueError, match="'command' must be a string"):
+        load_cases(path)
+
+
+def test_validation_rejects_empty_command():
+    cases = [
+        _case(id="empty-command", command=""),
+        _case(id="blank-command", command="   "),
+        _case(id="valid-command", command="help"),
+    ]
+
+    errors = validate_cases(cases)
+
+    assert (
+        sum("command must be a non-empty string when present" in error for error in errors)
+        == 2
+    )
+
+
+def test_command_defaults_to_none():
+    assert _case(id="plain").command is None
+    assert _case(id="plain", command=None).command is None
