@@ -21,6 +21,7 @@ import sys
 import tempfile
 from dataclasses import dataclass
 from datetime import datetime, timezone
+from enum import Enum
 from pathlib import Path
 from time import monotonic
 from types import SimpleNamespace
@@ -31,11 +32,13 @@ import httpx
 
 from sanya.config import CHAT_THINK_BUDGET, NUM_PREDICT_CHAT, NUM_PREDICT_THINK
 from sanya.database import Database
+from sanya.handlers import hardware, help_pages, media
 from sanya.llm import isolate_thinking
 from sanya.memory import TOKEN_TARGET, fit_prompt
 from sanya.prompts import SYSTEM_PROMPT
 from sanya.repository import Repository
 from sanya.services.chat import process_chat_message
+from sanya.services.queue import EnqueueResult, Request
 from sanya.services.search import SearchEvidence
 
 if TYPE_CHECKING:
@@ -260,6 +263,10 @@ def _chat_id(case: Case) -> int:
 
 def _incoming_text(case: Case) -> str:
     text = case.messages[-1] if case.messages else ""
+    # A command is dispatched by name, not parsed out of chat text, so the
+    # message stays byte-for-byte what the case wrote: no group mention.
+    if getattr(case, "command", None):
+        return text
     if getattr(case, "chat_type", "private") == "private":
         return text
     # A supergroup bot only answers when addressed.
@@ -305,6 +312,7 @@ def _build_message(case: Case, chat_id: int) -> SimpleNamespace:
         photo=None,
         sticker=None,
         reply_to_message=None,
+        sender_chat=None,
         reply=AsyncMock(),
         answer=AsyncMock(),
         react=AsyncMock(),
@@ -370,6 +378,22 @@ async def _seed(db: Database, case: Case, chat_id: int) -> None:
         )
 
 
+class FakeRequestQueue:
+    """``RequestQueue`` stand-in: records enqueue kwargs instead of queueing."""
+
+    def __init__(self) -> None:
+        self.items: list[dict[str, Any]] = []
+        self.messages: list[Any] = []
+
+    async def enqueue(self, message: Any, **kwargs: Any) -> EnqueueResult:
+        self.items.append(dict(kwargs))
+        self.messages.append(message)
+        return EnqueueResult.ACCEPTED
+
+    async def close(self) -> None:
+        return None
+
+
 class _SentCapture:
     """Stand-in for ``send_burst_messages`` that records what the bot sent."""
 
@@ -387,6 +411,89 @@ class _SentCapture:
     ) -> list[int]:
         self.texts.append(text)
         return [1_000_000 + len(self.texts)]
+
+
+# ``command`` -> real handler. Only these are wired into eval: they either
+# enqueue a request or reply with deterministic text, so no Telegram or LLM is
+# involved. ``_COMMAND_KWARGS`` lists the keyword arguments each one accepts.
+COMMAND_HANDLERS = {
+    "search": media.cmd_search,  # /s, /поиск
+    "pic": media.cmd_pic,  # /pic, /пикча
+    "booru": media.cmd_booru,  # /booru, /r34
+    "code": media.cmd_code,  # /код
+    "prompt": media.cmd_prompt,  # /промпт
+    "idea": media.cmd_prompt_idea,  # /идея
+    "gpu": hardware.cmd_gpu_review,  # /оцени
+    "help": help_pages.cmd_help,  # /help
+}
+
+_COMMAND_KWARGS = {
+    "search": ("requests", "db"),
+    "pic": ("requests", "db"),
+    "booru": ("requests", "db"),
+    "code": ("requests",),
+    "prompt": ("requests",),
+    "idea": ("db",),
+    "gpu": ("requests",),
+    "help": (),
+}
+
+
+async def _run_command(
+    case: Case,
+    message: SimpleNamespace,
+    bot: SimpleNamespace,
+    db: Database,
+    queue: FakeRequestQueue,
+) -> None:
+    """Dispatch ``case.command`` to the real handler with eval doubles."""
+    command = getattr(case, "command", None)
+    handler = COMMAND_HANDLERS.get(command or "")
+    if handler is None:
+        raise ValueError(f"unknown eval command: {command!r}")
+    available = {"requests": queue, "db": db, "bot": bot}
+    kwargs = {name: available[name] for name in _COMMAND_KWARGS[command]}
+    await handler(message, **kwargs)
+
+
+def _format_enqueue_value(value: Any) -> str:
+    if isinstance(value, tuple):
+        return "(" + ", ".join(_format_enqueue_value(item) for item in value) + ")"
+    if isinstance(value, Enum):
+        # ``Mode.CODE`` reads better as the plain ``'code'`` it carries.
+        return repr(value.value)
+    return repr(value)
+
+
+def _command_result_text(queue: FakeRequestQueue, message: SimpleNamespace) -> str:
+    """Describe a command outcome: queued request(s) first, else its reply."""
+    lines = []
+    for item in getattr(queue, "items", []) or []:
+        kwargs = {
+            key: value
+            for key, value in item.items()
+            if key != "prefetched_search" and value is not None
+        }
+        kind = Request(message=message, enqueued_at=0.0, **kwargs).kind
+        line = f"enqueue kind={kind}"
+        details = " ".join(
+            f"{key}={_format_enqueue_value(value)}" for key, value in kwargs.items()
+        )
+        if details:
+            line = f"{line} {details}"
+        lines.append(line)
+    if lines:
+        return "\n".join(lines)
+
+    for attribute in ("reply", "answer"):
+        mock = getattr(message, attribute, None)
+        if mock is None or not getattr(mock, "await_count", 0):
+            continue
+        call = mock.await_args_list[-1]
+        raw = call.args[0] if call.args else call.kwargs.get("text")
+        if isinstance(raw, str):
+            return html.unescape(raw)
+    return ""
 
 
 def _evaluate_case(case: Case, text: str) -> dict:
@@ -443,6 +550,7 @@ async def run_case(
     error: str | None = None
     photo_caption = ""
     reply_text = ""
+    command_text = ""
     message = None
 
     setup = dict(case.setup or {})
@@ -487,52 +595,64 @@ async def run_case(
                 await _seed(db, case, chat_id)
                 message = _build_message(case, chat_id)
                 bot = _build_bot()
-                with (
-                    patch(
-                        "sanya.services.chat.send_burst_messages",
-                        capture,
-                    ),
-                    patch("sanya.services.chat.keep_typing", AsyncMock()),
-                    # Eval runs are offline and deterministic: SearXNG/DuckDuckGo,
-                    # image search and Booru return fixtures from ``setup`` or
-                    # nothing at all, never the network.
-                    patch("sanya.services.chat.ENABLE_WEB_SEARCH", web_search),
-                    patch(
-                        "sanya.services.chat.lookup_snippets",
-                        AsyncMock(return_value=search_snippets),
-                    ),
-                    patch(
-                        "sanya.services.chat.lookup_search_evidence",
-                        AsyncMock(return_value=evidence),
-                    ),
-                    patch(
-                        "sanya.services.chat.search_and_download_image",
-                        AsyncMock(return_value=image_result),
-                    ),
-                    patch(
-                        "sanya.services.chat.search_and_download_booru_image",
-                        AsyncMock(return_value=booru_result),
-                    ),
-                    patch("sanya.services.chat.send_sanya_sticker", AsyncMock()),
-                    patch(
-                        "sanya.services.chat.automatic_sticker",
-                        return_value=False,
-                    ),
-                    patch("sanya.services.chat.CHAT_STICKER_CHANCE", 0.0),
-                ):
+                if getattr(case, "command", None):
+                    # Command cases bypass the chat pipeline, its LLM and the
+                    # network fixtures: the handler only enqueues or replies.
+                    queue = FakeRequestQueue()
                     await asyncio.wait_for(
-                        process_chat_message(message, bot, db=db, llm=llm, **extra),
+                        _run_command(case, message, bot, db, queue),
                         timeout=config.timeout,
                     )
-                    if bot.send_photo.await_count:
-                        caption = bot.send_photo.await_args.kwargs.get("caption")
-                        if isinstance(caption, str):
-                            photo_caption = html.unescape(caption)
-                    if message is not None and message.reply.await_count:
-                        call = message.reply.await_args_list[-1]
-                        raw_reply = call.args[0] if call.args else call.kwargs.get("text")
-                        if isinstance(raw_reply, str):
-                            reply_text = html.unescape(raw_reply)
+                    command_text = _command_result_text(queue, message)
+                else:
+                    with (
+                        patch(
+                            "sanya.services.chat.send_burst_messages",
+                            capture,
+                        ),
+                        patch("sanya.services.chat.keep_typing", AsyncMock()),
+                        # Eval runs are offline and deterministic: SearXNG/DuckDuckGo,
+                        # image search and Booru return fixtures from ``setup`` or
+                        # nothing at all, never the network.
+                        patch("sanya.services.chat.ENABLE_WEB_SEARCH", web_search),
+                        patch(
+                            "sanya.services.chat.lookup_snippets",
+                            AsyncMock(return_value=search_snippets),
+                        ),
+                        patch(
+                            "sanya.services.chat.lookup_search_evidence",
+                            AsyncMock(return_value=evidence),
+                        ),
+                        patch(
+                            "sanya.services.chat.search_and_download_image",
+                            AsyncMock(return_value=image_result),
+                        ),
+                        patch(
+                            "sanya.services.chat.search_and_download_booru_image",
+                            AsyncMock(return_value=booru_result),
+                        ),
+                        patch("sanya.services.chat.send_sanya_sticker", AsyncMock()),
+                        patch(
+                            "sanya.services.chat.automatic_sticker",
+                            return_value=False,
+                        ),
+                        patch("sanya.services.chat.CHAT_STICKER_CHANCE", 0.0),
+                    ):
+                        await asyncio.wait_for(
+                            process_chat_message(message, bot, db=db, llm=llm, **extra),
+                            timeout=config.timeout,
+                        )
+                        if bot.send_photo.await_count:
+                            caption = bot.send_photo.await_args.kwargs.get("caption")
+                            if isinstance(caption, str):
+                                photo_caption = html.unescape(caption)
+                        if message is not None and message.reply.await_count:
+                            call = message.reply.await_args_list[-1]
+                            raw_reply = (
+                                call.args[0] if call.args else call.kwargs.get("text")
+                            )
+                            if isinstance(raw_reply, str):
+                                reply_text = html.unescape(raw_reply)
     except (TimeoutError, httpx.TimeoutException) as exc:
         status = "timeout"
         error = f"{type(exc).__name__}: {exc}"
@@ -547,7 +667,10 @@ async def run_case(
                 pass
 
     # Booru/pic answers are the photo caption; text cases keep priority.
-    text = capture.texts[-1] if capture.texts else (photo_caption or reply_text)
+    if getattr(case, "command", None):
+        text = command_text
+    else:
+        text = capture.texts[-1] if capture.texts else (photo_caption or reply_text)
     llm_calls = [dict(call) for call in (getattr(llm, "calls", None) or [])]
     retries = max(0, len(llm_calls) - 1)
 

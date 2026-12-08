@@ -50,6 +50,16 @@ python -m scripts.eval.cli run --base-url http://127.0.0.1:11435
   `image_art` (bool: скачивание подменяется детерминированным 1×1 PNG),
   `reply_mode` (`normal`, `rofl`, `safe`), `tone` и `lore_level` (целые 0..3),
   а также легаси-флаг `safe_mode` (bool).
+- `command` — имя слэш-команды, которую раннер вызывает вместо
+  `process_chat_message`: `search` (`/s`, `/поиск`), `pic` (`/pic`, `/пикча`),
+  `booru` (`/booru`, `/r34`), `code` (`/код`), `prompt` (`/промпт`),
+  `idea` (`/идея`), `gpu` (`/оцени`), `help` (`/help`). Последняя реплика
+  `messages` уходит в хендлер дословно, без упоминания бота — даже в
+  супергруппе. Оцениваемый `text` — `enqueue kind=...` и все непустые
+  параметры запроса, если хендлер что-то поставил в очередь, иначе последний
+  текст `message.reply`/`message.answer`. LLM и сетевые фикстуры для таких
+  кейсов не вызываются: проверяется только то, что команда ставит в очередь
+  или отвечает.
 - `safe_mode` — старый булев алиас: `true` → `reply_mode: "safe"`,
   `false` → `reply_mode: "normal"`. Работает, только если `reply_mode` не задан;
   противоречивая пара отклоняется валидацией.
@@ -65,6 +75,7 @@ python -m scripts.eval.cli run --base-url http://127.0.0.1:11435
 
 ```json
 {"id":"short_name","mode":"chat","chat_type":"private","messages":["..."],"expect":["..."],"forbid":["..."],"source":"ROADMAP.md:..."}
+{"id":"search_rtx3070","mode":"chat","chat_type":"private","messages":["/s 4070 авито"],"command":"search","expect":["kind=search"],"source":"tests/test_commands.py:..."}
 ```
 
 Правила:
@@ -81,7 +92,13 @@ python -m scripts.eval.cli run --base-url http://127.0.0.1:11435
    но не входит в `stable_quality` и не блокирует выкладку. Если молчание —
    допустимый ответ (safe mode), добавьте `"allow_empty": true`, чтобы пустой
    текст проходил кейс, а не считался провалом.
-6. Для детерминизма eval не ходит в сеть: веб-поиск, картинки и Booru
+6. Для слэш-команды укажите `"command"` и положите саму команду в последнюю
+   реплику `messages`. Такой кейс проверяет `enqueue`-параметры или текст
+   ответа, а не ответ модели: `expect`/`forbid` матчатся по строке
+   `enqueue kind=search force_search_query='4070 авито'` или по реплике
+   хендлера. Значение `command` — непустая строка из списка выше; неизвестное
+   имя даёт `status: error`.
+7. Для детерминизма eval не ходит в сеть: веб-поиск, картинки и Booru
    возвращают фикстуры из `setup` (`web_search`, `search_snippets`,
    `search_urls`, `booru_art`, `image_art`) или пустой результат. Фикстуры
    офлайн и одинаковы от прогона к прогону, поэтому кейс проверяет логику
@@ -175,8 +192,11 @@ python -m scripts.eval.cli coverage --cases scripts/eval/cases_v8.jsonl \
 ## Ограничения MVP
 
 - Кейсы идут последовательно: `random.seed` глобальный, параллелить нельзя.
-- Слэш-команды (`/код`, `/промпт`, `/оцени`) не прогоняются: раннер вызывает
-  только `process_chat_message`.
+- Слэш-команды прогоняются только через `command` и только восемь
+  хендлеров из списка выше. Колбэки инлайн-кнопок, панели настроек и команды
+  вне списка не поддерживаются; для них раннер по-прежнему вызывает только
+  `process_chat_message` либо возвращает `status: error` на неизвестный
+  `command`.
 - `EvalLLM` не реализует `summarize_dialogue` и vision; длинная история
   укладывается `fit_prompt` без суммаризации.
 - `overbudget` — эвристика по `prompt_eval_count > 8500` или непоместившемуся
