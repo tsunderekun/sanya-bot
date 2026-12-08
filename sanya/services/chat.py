@@ -1661,6 +1661,31 @@ async def _render_chat_reply(
     )
 
 
+_SELF_FACT_CLAUSE = re.compile(
+    r"(?:;\s*)?Пользователь\s+(?:любит|не\s+любит|ненавидит|предпочитает|"
+    r"пользуется|играет)[^;]*",
+    re.I,
+)
+
+
+def _strip_old_self_facts(notes: list[str]) -> list[str]:
+    """Drop saved self-facts when the current dialogue is authoritative."""
+    cleaned = []
+    for note in notes:
+        value = _SELF_FACT_CLAUSE.sub("", note).strip(" ;")
+        if value:
+            cleaned.append(value)
+    return cleaned
+
+
+def _has_kent_lore_note(notes: list[str]) -> bool:
+    return any(
+        note.startswith("Лор конфы")
+        or (note.startswith("Лор о ") and "собеседник" not in note)
+        for note in notes
+    )
+
+
 def _plan_evidence(
     *,
     query_text: str,
@@ -1687,7 +1712,10 @@ def _plan_evidence(
             "и не упоминай её версию вообще: ответь одним фактом из переписки."
         )
         return _EvidencePlan(bool(notes), True, False, True, directive)
-    if lore_question:
+    kent_lore = _has_kent_lore_note(notes) and bool(
+        _KENT_NAMES.search(query_text) or asks_about_lore(query_text)
+    )
+    if lore_question or kent_lore:
         if notes:
             directive = (
                 "Главный источник — сохранённые заметки и лор. Если переписка "
@@ -1801,6 +1829,8 @@ async def _collect_notes(ctx: _ReplyContext) -> _CollectedNotes | None:
         force_gpu=bool(ctx.force_gpu_query),
         safe=ctx.safe,
     )
+    if plan.history_authoritative:
+        notes = _strip_old_self_facts(notes)
     return _CollectedNotes(
         notes=notes,
         lore_question=lore_question,
