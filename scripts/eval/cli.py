@@ -15,6 +15,7 @@ import sys
 from pathlib import Path
 from typing import Sequence
 
+from scripts.eval.coverage import build_coverage
 from scripts.eval.dataset import DEFAULT_CASES_PATH, Case, load_cases, validate_cases
 from scripts.eval.index import main as index_main
 from scripts.eval.report import compare_markdown, render_markdown
@@ -76,6 +77,20 @@ def _write_json(path: Path, payload: dict) -> None:
 def _write_text(path: Path, text: str) -> None:
     path.parent.mkdir(parents=True, exist_ok=True)
     path.write_text(text, encoding="utf-8")
+
+
+def cmd_coverage(args: argparse.Namespace) -> int:
+    try:
+        cases = _load(args.cases)
+    except (OSError, ValueError) as exc:
+        print(f"error: cannot load {args.cases}: {exc}", file=sys.stderr)
+        return 1
+    markdown = build_coverage(cases)
+    if args.out:
+        _write_text(Path(args.out), markdown)
+    if args.print:
+        print(markdown)
+    return 0
 
 
 def cmd_validate(args: argparse.Namespace) -> int:
@@ -186,6 +201,12 @@ def cmd_index(args: argparse.Namespace) -> int:
 def build_parser() -> argparse.ArgumentParser:
     parser = argparse.ArgumentParser(prog="python -m scripts.eval.cli")
     sub = parser.add_subparsers(dest="command", required=True)
+
+    coverage = sub.add_parser("coverage", help="report eval dataset coverage")
+    coverage.add_argument("--cases", type=Path, default=DEFAULT_CASES_PATH)
+    coverage.add_argument("--out", default=None, help="write markdown to this path")
+    coverage.add_argument("--print", action="store_true", help="print the markdown")
+    coverage.set_defaults(func=cmd_coverage)
 
     validate = sub.add_parser("validate", help="load and validate a JSONL dataset")
     validate.add_argument("--cases", type=Path, default=DEFAULT_CASES_PATH)
