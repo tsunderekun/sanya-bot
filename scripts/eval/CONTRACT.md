@@ -38,6 +38,7 @@ class Case:
 `force_search_query: str`, `force_booru_query: str`, `force_image_query: str`,
 `web_search: bool`, `search_snippets: str`, `search_urls: str` (URL через
 запятую или перевод строки), `booru_art: bool`, `image_art: bool`,
+`photo: bool`, `vision_text: str`, `ocr_text: str`,
 `reply_mode: str` (`normal` | `rofl` | `safe`), `tone: int` (0..3),
 `lore_level: int` (0..3), `safe_mode: bool` (легаси-алиас).
 
@@ -90,6 +91,15 @@ prefetch-колбэк в очередь не передаётся, поэтом�
 веб-поиск в пайплайне, `search_snippets`/`search_urls` задают готовую выдачу,
 `booru_art`/`image_art` подменяют скачивание 1×1 PNG-фикстурой. Если ответ
 пришёл фотографией, оцениваемый `text` кейса — это подпись к фото.
+
+Vision и OCR детерминированы и офлайн. `photo: true` кладёт в сообщение
+`photo=[SimpleNamespace(file_id="eval-photo")]`, а `bot.download` пишет в
+`destination` ту же 1×1 PNG-фикстуру. Если задан `vision_text`, раннер
+присваивает `llm.describe_image = AsyncMock(return_value=vision_text)`; если
+задан `ocr_text`, `sanya.services.chat.recognize_image_text` патчится
+`AsyncMock(return_value=ocr_text)`. Обе строки доходят до модели как заметки
+`image_desc` / `ocr_text`; настоящие vision-модель, OCR и сеть не вызываются.
+`photo` должен быть `bool`, `vision_text`/`ocr_text` — строками.
 
 ```python
 def load_cases(path: Path) -> list[Case]

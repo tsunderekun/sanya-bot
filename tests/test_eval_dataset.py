@@ -623,3 +623,42 @@ def test_validation_requires_command_for_command_e2e_and_bool_type():
             _case(id="default"),
         ]
     ) == []
+
+
+def test_validation_accepts_vision_and_ocr_fixtures():
+    cases = [
+        _case(id="photo", setup={"photo": True}),
+        _case(
+            id="vision",
+            setup={"photo": True, "vision_text": "На фото RTX 3070"},
+        ),
+        _case(
+            id="ocr",
+            setup={"photo": True, "ocr_text": "Цена: 25 000 руб."},
+        ),
+        _case(
+            id="both",
+            setup={
+                "photo": False,
+                "vision_text": "",
+                "ocr_text": "",
+            },
+        ),
+    ]
+
+    assert validate_cases(cases) == []
+
+
+def test_validation_rejects_bad_vision_and_ocr_fixture_keys():
+    cases = [
+        _case(id="bad-photo", setup={"photo": "yes"}),
+        _case(id="bad-photo-int", setup={"photo": 1}),
+        _case(id="bad-vision", setup={"vision_text": 5}),
+        _case(id="bad-ocr", setup={"ocr_text": ["Цена"]}),
+    ]
+
+    errors = validate_cases(cases)
+
+    assert any("setup.photo must be a bool" in error for error in errors)
+    assert any("setup.vision_text must be a string" in error for error in errors)
+    assert any("setup.ocr_text must be a string" in error for error in errors)

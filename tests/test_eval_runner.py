@@ -603,6 +603,38 @@ class RunCaseTests(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(result["text"], "Держи пикчу")
         self.assertTrue(result["quality"]["passed"])
 
+    async def test_photo_vision_fixture_reaches_the_model(self):
+        case = make_case(
+            messages=("Спермер, что на фото?",),
+            setup={"photo": True, "vision_text": "На фото RTX 3070"},
+        )
+        llm = FakeLLM(["На фото RTX 3070, всё честно"])
+        with patch.object(runner, "_evaluate_case", return_value=dict(PASSED)):
+            result = await run_case(case, RunConfig(), 42, llm=llm)
+
+        self.assertEqual(result["status"], "ok")
+        self.assertTrue(result["text"])
+        llm.describe_image.assert_awaited_once()
+        self.assertIn("На фото RTX 3070", str(llm.requests[0]["messages"]))
+
+    async def test_photo_ocr_fixture_reaches_the_model(self):
+        case = make_case(
+            messages=("Спермер, что написано на скриншоте?",),
+            setup={"photo": True, "ocr_text": "Цена: 25 000 руб."},
+        )
+        llm = FakeLLM(["Цена: 25 000 руб., норм"])
+        ocr_mock = AsyncMock(return_value="Цена: 25 000 руб.")
+        with (
+            patch.object(runner, "_vision_ocr_mock", return_value=ocr_mock),
+            patch.object(runner, "_evaluate_case", return_value=dict(PASSED)),
+        ):
+            result = await run_case(case, RunConfig(), 42, llm=llm)
+
+        self.assertEqual(result["status"], "ok")
+        self.assertTrue(result["text"])
+        ocr_mock.assert_awaited_once()
+        self.assertIn("Цена: 25 000 руб.", str(llm.requests[0]["messages"]))
+
     async def test_web_search_is_disabled_for_the_pipeline(self):
         seen = []
 

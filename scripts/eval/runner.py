@@ -19,7 +19,7 @@ import re
 import subprocess
 import sys
 import tempfile
-from contextlib import contextmanager
+from contextlib import ExitStack, contextmanager
 from dataclasses import dataclass
 from datetime import datetime, timezone
 from enum import Enum
@@ -64,6 +64,15 @@ _BUDGET_REPLY = "Запрос целиком не влезает\nКинь ег�
 PNG_FIXTURE = base64.b64decode(
     "iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mP8z8BQDwAEhQGAhKmMIQAAAABJRU5ErkJggg=="
 )
+
+
+def _vision_ocr_mock(ocr_text: str) -> AsyncMock:
+    """Offline stand-in for ``recognize_image_text``.
+
+    Kept as a module-level factory so tests can replace it with their own mock
+    and assert that the pipeline awaited OCR.
+    """
+    return AsyncMock(return_value=ocr_text)
 
 
 @dataclass
@@ -299,6 +308,12 @@ def _author(case: Case) -> tuple[str, str]:
 def _build_message(case: Case, chat_id: int) -> SimpleNamespace:
     chat_type = getattr(case, "chat_type", "private")
     username, first_name = _author(case)
+    setup = dict(case.setup or {})
+    photo = (
+        [SimpleNamespace(file_id="eval-photo")]
+        if setup.get("photo") is True
+        else None
+    )
     return SimpleNamespace(
         message_id=max(1, len(case.messages)),
         from_user=SimpleNamespace(
@@ -310,7 +325,7 @@ def _build_message(case: Case, chat_id: int) -> SimpleNamespace:
         chat=SimpleNamespace(id=chat_id, type=chat_type, title="Eval chat"),
         text=_incoming_text(case),
         caption=None,
-        photo=None,
+        photo=photo,
         sticker=None,
         reply_to_message=None,
         sender_chat=None,
@@ -320,7 +335,15 @@ def _build_message(case: Case, chat_id: int) -> SimpleNamespace:
     )
 
 
-def _build_bot() -> SimpleNamespace:
+def _build_bot(photo: bool = False) -> SimpleNamespace:
+    async def download_fixture(_photo: Any, destination: Any = None, **_kwargs: Any):
+        if destination is not None:
+            destination.write(PNG_FIXTURE)
+        return destination
+
+    download = AsyncMock()
+    if photo:
+        download.side_effect = download_fixture
     return SimpleNamespace(
         get_me=AsyncMock(
             return_value=SimpleNamespace(id=BOT_ID, username=BOT_USERNAME)
@@ -328,7 +351,7 @@ def _build_bot() -> SimpleNamespace:
         send_chat_action=AsyncMock(),
         send_message=AsyncMock(return_value=SimpleNamespace(message_id=1_000_000)),
         send_photo=AsyncMock(),
-        download=AsyncMock(),
+        download=download,
     )
 
 
@@ -424,35 +447,64 @@ def _patched_pipeline(
     evidence: SearchEvidence,
     image_result: Any,
     booru_result: Any,
+    photo: bool = False,
+    ocr_text: str = "",
 ):
     """Patch Telegram delivery and network side channels for a pipeline run."""
-    with (
-        patch("sanya.services.chat.send_burst_messages", capture),
-        patch("sanya.services.chat.keep_typing", AsyncMock()),
+    with ExitStack() as stack:
+        stack.enter_context(
+            patch("sanya.services.chat.send_burst_messages", capture)
+        )
+        stack.enter_context(
+            patch("sanya.services.chat.keep_typing", AsyncMock())
+        )
         # Eval runs are offline and deterministic: SearXNG/DuckDuckGo,
         # image search and Booru return fixtures from ``setup`` or
         # nothing at all, never the network.
-        patch("sanya.services.chat.ENABLE_WEB_SEARCH", web_search),
-        patch(
-            "sanya.services.chat.lookup_snippets",
-            AsyncMock(return_value=search_snippets),
-        ),
-        patch(
-            "sanya.services.chat.lookup_search_evidence",
-            AsyncMock(return_value=evidence),
-        ),
-        patch(
-            "sanya.services.chat.search_and_download_image",
-            AsyncMock(return_value=image_result),
-        ),
-        patch(
-            "sanya.services.chat.search_and_download_booru_image",
-            AsyncMock(return_value=booru_result),
-        ),
-        patch("sanya.services.chat.send_sanya_sticker", AsyncMock()),
-        patch("sanya.services.chat.automatic_sticker", return_value=False),
-        patch("sanya.services.chat.CHAT_STICKER_CHANCE", 0.0),
-    ):
+        stack.enter_context(
+            patch("sanya.services.chat.ENABLE_WEB_SEARCH", web_search)
+        )
+        stack.enter_context(
+            patch(
+                "sanya.services.chat.lookup_snippets",
+                AsyncMock(return_value=search_snippets),
+            )
+        )
+        stack.enter_context(
+            patch(
+                "sanya.services.chat.lookup_search_evidence",
+                AsyncMock(return_value=evidence),
+            )
+        )
+        stack.enter_context(
+            patch(
+                "sanya.services.chat.search_and_download_image",
+                AsyncMock(return_value=image_result),
+            )
+        )
+        stack.enter_context(
+            patch(
+                "sanya.services.chat.search_and_download_booru_image",
+                AsyncMock(return_value=booru_result),
+            )
+        )
+        stack.enter_context(
+            patch("sanya.services.chat.send_sanya_sticker", AsyncMock())
+        )
+        stack.enter_context(
+            patch("sanya.services.chat.automatic_sticker", return_value=False)
+        )
+        stack.enter_context(
+            patch("sanya.services.chat.CHAT_STICKER_CHANCE", 0.0)
+        )
+        if photo:
+            # OCR is a fixture too: no tesseract, no image model, no network.
+            stack.enter_context(
+                patch(
+                    "sanya.services.chat.recognize_image_text",
+                    _vision_ocr_mock(ocr_text),
+                )
+            )
         yield
 
 
@@ -641,6 +693,9 @@ async def run_case(
     web_search = bool(setup.get("web_search", False))
     booru_art = bool(setup.get("booru_art", False))
     image_art = bool(setup.get("image_art", False))
+    photo = bool(setup.get("photo", False))
+    vision_text = setup.get("vision_text")
+    ocr_text = setup.get("ocr_text")
     booru_result = (
         (PNG_FIXTURE, None, "derpibooru", 12345, False) if booru_art else None
     )
@@ -672,11 +727,20 @@ async def run_case(
                 top_p=config.top_p,
                 top_k=config.top_k,
             )
+        # Vision is a fixture: the answer is served from ``setup`` and never
+        # from an image model. Applies to an injected test LLM too. A photo
+        # case without ``vision_text`` still gets an empty description, because
+        # ``_handle_media_requests`` evaluates ``describe_image`` before it
+        # gathers OCR and a missing method would abort the OCR fixture too.
+        if photo:
+            llm.describe_image = AsyncMock(
+                return_value=vision_text if isinstance(vision_text, str) else ""
+            )
         with tempfile.TemporaryDirectory(prefix="sanya-eval-") as root:
             async with Database(Path(root) / "eval.db") as db:
                 await _seed(db, case, chat_id)
                 message = _build_message(case, chat_id)
-                bot = _build_bot()
+                bot = _build_bot(photo=photo)
                 command = getattr(case, "command", None)
                 pipeline_patches = _patched_pipeline(
                     capture,
@@ -685,6 +749,8 @@ async def run_case(
                     evidence=evidence,
                     image_result=image_result,
                     booru_result=booru_result,
+                    photo=photo,
+                    ocr_text=str(ocr_text) if ocr_text is not None else "",
                 )
                 if command and getattr(case, "command_e2e", False):
                     # End-to-end command: the real handler feeds the real
