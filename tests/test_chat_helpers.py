@@ -9,6 +9,7 @@ from sanya.services.chat import (
     _DirectiveContext,
     _finalize_reply,
     _neutralize_handle,
+    _plan_evidence,
     _retry_with_pinned_facts,
 )
 from sanya.services.render import CHAT_FAILURE_REPLIES, Mode
@@ -53,9 +54,84 @@ def _directive_context(**overrides):
         force_gpu_query=None,
         force_search_query=None,
         rofl=False,
+        evidence_directive="",
     )
     values.update(overrides)
     return _DirectiveContext(**values)
+
+
+class EvidencePlanTests(unittest.TestCase):
+    def test_self_question_prefers_dialogue_over_notes(self):
+        plan = _plan_evidence(
+            query_text="напомни, какой у меня монитор?",
+            notes=["Лор о собеседнике"],
+            lore_question=True,
+            recall=False,
+            force_search=False,
+            force_gpu=False,
+            safe=False,
+        )
+        self.assertTrue(plan.use_history)
+        self.assertTrue(plan.history_authoritative)
+        self.assertTrue(plan.use_notes)
+        self.assertFalse(plan.notes_authoritative)
+        self.assertIn("переписка", plan.directive)
+
+    def test_lore_prefers_saved_notes(self):
+        plan = _plan_evidence(
+            query_text="кто такой Колян?",
+            notes=["Лор о Коляне"],
+            lore_question=True,
+            recall=False,
+            force_search=False,
+            force_gpu=False,
+            safe=False,
+        )
+        self.assertFalse(plan.use_history)
+        self.assertTrue(plan.notes_authoritative)
+        self.assertFalse(plan.history_authoritative)
+        self.assertIn("заметки", plan.directive)
+
+    def test_lore_without_notes_falls_back_to_dialogue(self):
+        plan = _plan_evidence(
+            query_text="кто такой Колян?",
+            notes=[],
+            lore_question=True,
+            recall=False,
+            force_search=False,
+            force_gpu=False,
+            safe=False,
+        )
+        self.assertTrue(plan.use_history)
+        self.assertTrue(plan.history_authoritative)
+        self.assertFalse(plan.use_notes)
+
+    def test_search_uses_only_retrieved_evidence(self):
+        plan = _plan_evidence(
+            query_text="найди RTX 3070",
+            notes=["x"],
+            lore_question=False,
+            recall=False,
+            force_search=True,
+            force_gpu=False,
+            safe=False,
+        )
+        self.assertFalse(plan.use_notes)
+        self.assertFalse(plan.use_history)
+
+    def test_general_chat_uses_both_sources(self):
+        plan = _plan_evidence(
+            query_text="как дела?",
+            notes=["x"],
+            lore_question=False,
+            recall=False,
+            force_search=False,
+            force_gpu=False,
+            safe=False,
+        )
+        self.assertTrue(plan.use_notes)
+        self.assertTrue(plan.use_history)
+        self.assertIn("Согласуй", plan.directive)
 
 
 class HandleNeutralizationTests(unittest.TestCase):
