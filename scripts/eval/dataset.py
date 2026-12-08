@@ -37,6 +37,9 @@ SETUP_KEYS = frozenset(
         "reply_mode",
         "tone",
         "lore_level",
+        "photo",
+        "vision_text",
+        "ocr_text",
     }
 )
 CASE_KEYS = frozenset(
@@ -259,10 +262,12 @@ def validate_cases(cases: list[Case]) -> list[str]:
                 "force_image_query",
                 "search_snippets",
                 "search_urls",
+                "vision_text",
+                "ocr_text",
             ):
                 if key in case.setup and not isinstance(case.setup[key], str):
                     errors.append(f"case {case_id}: setup.{key} must be a string")
-            for key in ("safe_mode", "web_search", "booru_art", "image_art"):
+            for key in ("safe_mode", "web_search", "booru_art", "image_art", "photo"):
                 if key in case.setup and not isinstance(case.setup[key], bool):
                     errors.append(f"case {case_id}: setup.{key} must be a bool")
             if "reply_mode" in case.setup:
