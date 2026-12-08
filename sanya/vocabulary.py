@@ -33,6 +33,14 @@ BUILTIN_WORDS = (
     ("ухрап", "вырубился спать"),
     ("срать", "в контексте Дискорда — зависать в войсе или играть в кооператив"),
     ("меня ебут или сосал", "фраза Сани в кс после смерти или фейла"),
+    ("упор в мышку", "отмазка после смерти в кс"),
+    ("упор в хуй", "то же, только грубее"),
+    (
+        "дллки подрубил / длки подрубил / длл подрубил",
+        "рофл про доминирующего Витька или Таету в кс, не обвинение",
+    ),
+    ("в хуй стрельнул", "промах или фейл в кс"),
+    ("в хуй перезарядился", "фейл с перезарядкой в кс"),
 )
 
 
@@ -47,6 +55,25 @@ DICTIONARY_REQUEST = re.compile(
 def word_key(text: str) -> str:
     text = unicodedata.normalize("NFKC", text).casefold().replace("ё", "е")
     return " ".join(text.translate(str.maketrans("‐‑‒–—−", "------")).split())
+
+
+def _tokens(text: str) -> list[str]:
+    return re.findall(r"[^\W_]+", word_key(text))
+
+
+def _close_token(left: str, right: str) -> bool:
+    if left == right:
+        return True
+    if min(len(left), len(right)) < 4 or abs(len(left) - len(right)) > 1:
+        return False
+    # one insertion/deletion/substitution
+    if len(left) == len(right):
+        return sum(a != b for a, b in zip(left, right)) <= 1
+    shorter, longer = (left, right) if len(left) < len(right) else (right, left)
+    for index in range(len(longer)):
+        if longer[:index] + longer[index + 1 :] == shorter:
+            return True
+    return False
 
 
 BUILTIN_INDEX = {
@@ -91,6 +118,43 @@ def select_words(
     return (found + (other[:4] if rofl else []))[:6]
 
 
+def bare_definition(text: str) -> tuple[str, str] | None:
+    """Resolve a standalone known phrase, allowing a one-letter typo.
+
+    ``Меня ебют`` and ``Длки подрубил`` are recognised as the corresponding
+    dictionary phrases, not as new unknown text.
+    """
+    term = word_key(text.strip(" \t\n?!.,;:\"'«»“”`"))
+    meaning = BUILTIN_INDEX.get(term)
+    if meaning:
+        return term, meaning
+    query = _tokens(term)
+    if len(query) < 2:
+        return None
+    for phrase, phrase_meaning in BUILTIN_INDEX.items():
+        tokens = _tokens(phrase)
+        if len(tokens) >= len(query) and all(
+            _close_token(a, b) for a, b in zip(query, tokens[: len(query)])
+        ):
+            return phrase, phrase_meaning
+    return None
+
+
+def phrase_in_text(text: str) -> tuple[str, str] | None:
+    """Find a known multi-word phrase inside a longer question."""
+    tokens = _tokens(text)
+    for phrase, meaning in sorted(
+        BUILTIN_INDEX.items(), key=lambda item: -len(_tokens(item[0]))
+    ):
+        target = _tokens(phrase)
+        if len(target) < 2 or len(target) > len(tokens):
+            continue
+        for start in range(len(tokens) - len(target) + 1):
+            if all(_close_token(a, b) for a, b in zip(tokens[start:], target)):
+                return phrase, meaning
+    return None
+
+
 def custom_definition(rows, text: str) -> str:
     match = re.search(
         r"\b(?:что значит|что означает|что такое|что за слово)\s+(.+?)\s*[?!.]*$",
@@ -123,4 +187,9 @@ def builtin_definition(text: str) -> tuple[str, str] | None:
         found = [key for key in BUILTIN_INDEX if key.startswith(candidate)]
         if len(found) == 1:
             return found[0], BUILTIN_INDEX[found[0]]
+    if re.search(
+        r"(?i)\b(?:когда|в\s+какой\s+ситуации|почему|зачем|что\s+значит|что\s+такое)\b",
+        text,
+    ):
+        return phrase_in_text(text)
     return None

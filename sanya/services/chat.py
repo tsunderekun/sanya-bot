@@ -49,6 +49,7 @@ from ..reply_style import ChatReplySettings, ReplyStyle
 from ..repository import Repository
 from ..vocabulary import (
     DICTIONARY_REQUEST,
+    bare_definition,
     builtin_definition,
     custom_definition,
     select_words,
@@ -1792,6 +1793,10 @@ async def _collect_notes(ctx: _ReplyContext) -> _CollectedNotes | None:
     rofl = ctx.rofl
 
     notes, lore_question = ([], False)
+    phrase = bare_definition(query_text)
+    if phrase:
+        await send_answer(f"{phrase[0]} — {phrase[1]}", as_rofl=rofl)
+        return None
     dictionary_question = bool(DICTIONARY_REQUEST.search(query_text))
     cs_question = bool(re.search(r"(?i)\bкс\b|\bcs\b|контр\w*|катк\w*", query_text))
     if not force_gpu_query:

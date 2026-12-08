@@ -4,7 +4,7 @@
 
 ## Владение файлами
 
-- `scripts/eval/dataset.py`, `scripts/eval/cases_v13.jsonl`, `tests/test_eval_dataset.py` — агент датасета.
+- `scripts/eval/dataset.py`, `scripts/eval/cases_v14.jsonl`, `tests/test_eval_dataset.py` — агент датасета.
 - `scripts/eval/runner.py`, `tests/test_eval_runner.py` — агент раннера.
 - `scripts/eval/stats.py`, `scripts/eval/report.py`, `tests/test_eval_stats.py` — агент метрик.
 - `scripts/eval/cli.py`, `scripts/eval/README.md` — интегрирует main после возврата агентов.
