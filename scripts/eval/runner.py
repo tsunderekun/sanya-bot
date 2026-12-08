@@ -420,6 +420,7 @@ COMMAND_HANDLERS = {
     "search": media.cmd_search,  # /s, /поиск
     "pic": media.cmd_pic,  # /pic, /пикча
     "booru": media.cmd_booru,  # /booru, /r34
+    "slop": media.cmd_slop,  # /slop
     "code": media.cmd_code,  # /код
     "prompt": media.cmd_prompt,  # /промпт
     "idea": media.cmd_prompt_idea,  # /идея
@@ -431,6 +432,7 @@ _COMMAND_KWARGS = {
     "search": ("requests", "db"),
     "pic": ("requests", "db"),
     "booru": ("requests", "db"),
+    "slop": ("requests",),
     "code": ("requests",),
     "prompt": ("requests",),
     "idea": ("db",),
