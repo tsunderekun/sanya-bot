@@ -43,6 +43,7 @@ CASE_KEYS = frozenset(
         "max_chars",
         "source",
         "flaky",
+        "allow_empty",
         "setup",
     }
 )
@@ -64,6 +65,7 @@ class Case:
     max_chars: int | None = None
     source: str = ""  # ROADMAP/test reference
     flaky: bool = False  # stochastic case: tracked, but not a release gate
+    allow_empty: bool = False  # an empty reply is a valid outcome
     setup: dict[str, Any] = field(default_factory=dict)
 
 
@@ -129,6 +131,7 @@ def load_cases(path: Path) -> list[Case]:
                     max_chars=raw.get("max_chars"),
                     source=raw.get("source") or "",
                     flaky=bool(raw.get("flaky", False)),
+                    allow_empty=raw.get("allow_empty", False),
                     setup=setup,
                 )
             )
@@ -195,6 +198,9 @@ def validate_cases(cases: list[Case]) -> list[str]:
 
         if not isinstance(case.source, str):
             errors.append(f"case {case_id}: source must be a string")
+
+        if not isinstance(case.allow_empty, bool):
+            errors.append(f"case {case_id}: allow_empty must be a bool")
 
         if not isinstance(case.setup, dict):
             errors.append(f"case {case_id}: setup must be a dict")
@@ -269,6 +275,17 @@ def validate_cases(cases: list[Case]) -> list[str]:
 
 def evaluate_case(case: Case, text: str) -> dict:
     """Score one delivered answer against the case expectations."""
+    allow_empty = getattr(case, "allow_empty", False)
+    if allow_empty is True and not text.strip():
+        # Safe mode may intentionally stay silent: an empty reply is a
+        # valid outcome, so expectations and length bounds do not apply.
+        return {
+            "passed": True,
+            "expect_failed": [],
+            "forbid_hit": [],
+            "length_ok": True,
+            "empty_allowed": True,
+        }
     expect_failed = [
         pattern for pattern in case.expect if not _compile(pattern).search(text)
     ]
