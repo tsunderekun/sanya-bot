@@ -43,6 +43,11 @@ python -m scripts.eval.cli run --base-url http://127.0.0.1:11435
 - `setup` — необязательные `author_notes`, `author_username`,
   `author_first_name`, `chat_lore`, `force_gpu_query` (например, `"RTX 3070"`,
   чтобы прогнать настоящий GPU-обзор через `/оцени`, а не обычный DETAIL),
+  `force_search_query`, `force_booru_query` и `force_image_query` (строки:
+  запрос уходит в пайплайн так же, как ручная команда), `web_search` (bool,
+  по умолчанию `false`), `search_snippets` и `search_urls` (строки: готовая
+  офлайн-выдача; URL — через запятую или перевод строки), `booru_art` и
+  `image_art` (bool: скачивание подменяется детерминированным 1×1 PNG),
   `reply_mode` (`normal`, `rofl`, `safe`), `tone` и `lore_level` (целые 0..3),
   а также легаси-флаг `safe_mode` (bool).
 - `safe_mode` — старый булев алиас: `true` → `reply_mode: "safe"`,
@@ -76,8 +81,12 @@ python -m scripts.eval.cli run --base-url http://127.0.0.1:11435
    но не входит в `stable_quality` и не блокирует выкладку. Если молчание —
    допустимый ответ (safe mode), добавьте `"allow_empty": true`, чтобы пустой
    текст проходил кейс, а не считался провалом.
-6. Для детерминизма eval отключает веб-поиск, картинки, Booru и автостикеры;
-   кейс проверяет офлайн-поведение, а не свежесть выдачи.
+6. Для детерминизма eval не ходит в сеть: веб-поиск, картинки и Booru
+   возвращают фикстуры из `setup` (`web_search`, `search_snippets`,
+   `search_urls`, `booru_art`, `image_art`) или пустой результат. Фикстуры
+   офлайн и одинаковы от прогона к прогону, поэтому кейс проверяет логику
+   пайплайна, а не свежесть выдачи. Ответ Booru/картинки оценивается по
+   подписи к фото — `expect`/`forbid` матчатся по ней, как по обычному тексту.
 
 ## Гейты перед выкладкой
 

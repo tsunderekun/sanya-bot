@@ -448,3 +448,54 @@ def test_load_cases_reports_line_number(tmp_path: Path):
 
     with pytest.raises(ValueError, match=r"cases\.jsonl:2"):
         load_cases(path)
+
+
+def test_validation_accepts_search_and_media_fixture_keys():
+    cases = [
+        _case(
+            id="fixtures",
+            setup={
+                "force_search_query": "цена rtx 3070",
+                "web_search": True,
+                "search_snippets": "RTX 3070 стоит 50000 рублей",
+                "search_urls": "https://shop.example/rtx\nhttps://news.example/rtx",
+                "force_booru_query": "mlp, solo, safe",
+                "force_image_query": "tf2 scout",
+                "booru_art": True,
+                "image_art": False,
+            },
+        ),
+        _case(id="search-off", setup={"web_search": False, "search_urls": ""}),
+    ]
+
+    assert validate_cases(cases) == []
+
+
+def test_validation_rejects_bad_search_and_media_fixture_keys():
+    cases = [
+        _case(id="bad-search", setup={"force_search_query": 1}),
+        _case(id="bad-booru", setup={"force_booru_query": True}),
+        _case(id="bad-image", setup={"force_image_query": ["tf2"]}),
+        _case(id="bad-snippets", setup={"search_snippets": 5}),
+        _case(id="bad-urls", setup={"search_urls": ["https://a.example"]}),
+        _case(id="bad-web", setup={"web_search": "yes"}),
+        _case(id="bad-booru-art", setup={"booru_art": 1}),
+        _case(id="bad-image-art", setup={"image_art": "true"}),
+    ]
+
+    errors = validate_cases(cases)
+
+    for key in (
+        "force_search_query",
+        "force_booru_query",
+        "force_image_query",
+        "search_snippets",
+        "search_urls",
+    ):
+        assert any(
+            f"setup.{key} must be a string" in error for error in errors
+        ), key
+    for key in ("web_search", "booru_art", "image_art"):
+        assert any(
+            f"setup.{key} must be a bool" in error for error in errors
+        ), key

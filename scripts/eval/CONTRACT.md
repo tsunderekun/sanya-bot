@@ -33,6 +33,9 @@ class Case:
 
 `setup` (все ключи опциональны): `author_notes: str`, `author_username: str`,
 `author_first_name: str`, `chat_lore: str`, `force_gpu_query: str`,
+`force_search_query: str`, `force_booru_query: str`, `force_image_query: str`,
+`web_search: bool`, `search_snippets: str`, `search_urls: str` (URL через
+запятую или перевод строки), `booru_art: bool`, `image_art: bool`,
 `reply_mode: str` (`normal` | `rofl` | `safe`), `tone: int` (0..3),
 `lore_level: int` (0..3), `safe_mode: bool` (легаси-алиас).
 
@@ -40,6 +43,11 @@ class Case:
 `"safe"`, `false` — `"normal"`. Если заданы оба ключа и они расходятся,
 `validate_cases` возвращает ошибку. `tone` и `lore_level` — целые числа 0..3;
 `bool` целым числом не считается.
+
+Фикстуры поиска и медиа детерминированы и офлайн. `web_search` включает
+веб-поиск в пайплайне, `search_snippets`/`search_urls` задают готовую выдачу,
+`booru_art`/`image_art` подменяют скачивание 1×1 PNG-фикстурой. Если ответ
+пришёл фотографией, оцениваемый `text` кейса — это подпись к фото.
 
 ```python
 def load_cases(path: Path) -> list[Case]

@@ -9,10 +9,13 @@ side channels so a run is deterministic and offline except for the LLM itself.
 from __future__ import annotations
 
 import asyncio
+import base64
 import hashlib
+import html
 import os
 import platform
 import random
+import re
 import subprocess
 import sys
 import tempfile
@@ -52,6 +55,11 @@ BOT_USERNAME = "sanya_eval_bot"
 STATUSES = ("ok", "empty", "error", "timeout", "overbudget")
 
 _BUDGET_REPLY = "Запрос целиком не влезает\nКинь его частями тогда"
+
+# 1x1 transparent PNG: deterministic stand-in for network media downloads.
+PNG_FIXTURE = base64.b64decode(
+    "iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mP8z8BQDwAEhQGAhKmMIQAAAABJRU5ErkJggg=="
+)
 
 
 @dataclass
@@ -258,6 +266,20 @@ def _incoming_text(case: Case) -> str:
     return f"@{BOT_USERNAME} {text}"
 
 
+def _search_urls(raw: str) -> tuple[str, ...]:
+    """Split the fixture URL list on newlines or commas."""
+    return tuple(part.strip() for part in re.split(r"[\n,]+", raw) if part.strip())
+
+
+def _search_evidence(setup: dict[str, Any] | None) -> SearchEvidence:
+    """Build the deterministic search fixture described by ``setup``."""
+    setup = dict(setup or {})
+    return SearchEvidence(
+        snippets=str(setup.get("search_snippets") or ""),
+        urls=_search_urls(str(setup.get("search_urls") or "")),
+    )
+
+
 def _author(case: Case) -> tuple[str, str]:
     setup = dict(case.setup or {})
     return (
@@ -296,6 +318,8 @@ def _build_bot() -> SimpleNamespace:
         ),
         send_chat_action=AsyncMock(),
         send_message=AsyncMock(return_value=SimpleNamespace(message_id=1_000_000)),
+        send_photo=AsyncMock(),
+        download=AsyncMock(),
     )
 
 
@@ -417,6 +441,32 @@ async def run_case(
     capture = _SentCapture()
     status = "ok"
     error: str | None = None
+    photo_caption = ""
+
+    setup = dict(case.setup or {})
+    evidence = _search_evidence(setup)
+    search_snippets = str(setup.get("search_snippets") or "")
+    web_search = bool(setup.get("web_search", False))
+    booru_art = bool(setup.get("booru_art", False))
+    image_art = bool(setup.get("image_art", False))
+    booru_result = (
+        (PNG_FIXTURE, None, "derpibooru", 12345, False) if booru_art else None
+    )
+    image_result = (
+        (PNG_FIXTURE, "https://example.com/pic.png") if image_art else None
+    )
+    # Only non-empty force queries become pipeline kwargs, so a plain case
+    # keeps calling ``process_chat_message`` without extra arguments.
+    extra = {}
+    for key in (
+        "force_gpu_query",
+        "force_search_query",
+        "force_booru_query",
+        "force_image_query",
+    ):
+        value = setup.get(key)
+        if isinstance(value, str) and value:
+            extra[key] = value
 
     try:
         if owns_llm:
@@ -435,34 +485,31 @@ async def run_case(
                 await _seed(db, case, chat_id)
                 message = _build_message(case, chat_id)
                 bot = _build_bot()
-                force_gpu = str((case.setup or {}).get("force_gpu_query") or "")
-                extra = {"force_gpu_query": force_gpu} if force_gpu else {}
                 with (
                     patch(
                         "sanya.services.chat.send_burst_messages",
                         capture,
                     ),
                     patch("sanya.services.chat.keep_typing", AsyncMock()),
-                    # Eval runs are offline and deterministic: no SearXNG/DuckDuckGo,
-                    # image search or Booru fetches, even for "unknown price" cases.
-                    patch("sanya.services.chat.ENABLE_WEB_SEARCH", False),
+                    # Eval runs are offline and deterministic: SearXNG/DuckDuckGo,
+                    # image search and Booru return fixtures from ``setup`` or
+                    # nothing at all, never the network.
+                    patch("sanya.services.chat.ENABLE_WEB_SEARCH", web_search),
                     patch(
                         "sanya.services.chat.lookup_snippets",
-                        AsyncMock(return_value=""),
+                        AsyncMock(return_value=search_snippets),
                     ),
                     patch(
                         "sanya.services.chat.lookup_search_evidence",
-                        AsyncMock(
-                            return_value=SearchEvidence(snippets="", urls=())
-                        ),
+                        AsyncMock(return_value=evidence),
                     ),
                     patch(
                         "sanya.services.chat.search_and_download_image",
-                        AsyncMock(return_value=None),
+                        AsyncMock(return_value=image_result),
                     ),
                     patch(
                         "sanya.services.chat.search_and_download_booru_image",
-                        AsyncMock(return_value=None),
+                        AsyncMock(return_value=booru_result),
                     ),
                     patch("sanya.services.chat.send_sanya_sticker", AsyncMock()),
                     patch(
@@ -475,6 +522,10 @@ async def run_case(
                         process_chat_message(message, bot, db=db, llm=llm, **extra),
                         timeout=config.timeout,
                     )
+                    if bot.send_photo.await_count:
+                        caption = bot.send_photo.await_args.kwargs.get("caption")
+                        if isinstance(caption, str):
+                            photo_caption = html.unescape(caption)
     except (TimeoutError, httpx.TimeoutException) as exc:
         status = "timeout"
         error = f"{type(exc).__name__}: {exc}"
@@ -488,7 +539,8 @@ async def run_case(
             except Exception:
                 pass
 
-    text = capture.texts[-1] if capture.texts else ""
+    # Booru/pic answers are the photo caption; text cases keep priority.
+    text = capture.texts[-1] if capture.texts else photo_caption
     llm_calls = [dict(call) for call in (getattr(llm, "calls", None) or [])]
     retries = max(0, len(llm_calls) - 1)
 

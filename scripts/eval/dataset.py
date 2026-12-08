@@ -26,6 +26,14 @@ SETUP_KEYS = frozenset(
         "chat_lore",
         "safe_mode",
         "force_gpu_query",
+        "force_search_query",
+        "force_booru_query",
+        "force_image_query",
+        "web_search",
+        "search_snippets",
+        "search_urls",
+        "booru_art",
+        "image_art",
         "reply_mode",
         "tone",
         "lore_level",
@@ -216,13 +224,17 @@ def validate_cases(cases: list[Case]) -> list[str]:
                 "author_first_name",
                 "chat_lore",
                 "force_gpu_query",
+                "force_search_query",
+                "force_booru_query",
+                "force_image_query",
+                "search_snippets",
+                "search_urls",
             ):
                 if key in case.setup and not isinstance(case.setup[key], str):
                     errors.append(f"case {case_id}: setup.{key} must be a string")
-            if "safe_mode" in case.setup and not isinstance(
-                case.setup["safe_mode"], bool
-            ):
-                errors.append(f"case {case_id}: setup.safe_mode must be a bool")
+            for key in ("safe_mode", "web_search", "booru_art", "image_art"):
+                if key in case.setup and not isinstance(case.setup[key], bool):
+                    errors.append(f"case {case_id}: setup.{key} must be a bool")
             if "reply_mode" in case.setup:
                 reply_mode = case.setup["reply_mode"]
                 if not isinstance(reply_mode, str):
