@@ -30,6 +30,7 @@ class Case:
     allow_empty: bool = False # пустой ответ — допустимый исход (например, safe mode)
     setup: dict[str, Any] = field(default_factory=dict)
     command: str | None = None # слэш-команда вместо чат-пайплайна
+    command_e2e: bool = False  # команда -> RequestQueue.work -> process_chat_message
 ```
 
 `setup` (все ключи опциональны): `author_notes: str`, `author_username: str`,
@@ -40,8 +41,9 @@ class Case:
 `reply_mode: str` (`normal` | `rofl` | `safe`), `tone: int` (0..3),
 `lore_level: int` (0..3), `safe_mode: bool` (легаси-алиас).
 
-`command` — необязательное имя слэш-команды. Когда оно задано, раннер не
-вызывает `process_chat_message`, а диспетчеризует настоящий хендлер:
+`command` — необязательное имя слэш-команды. Когда оно задано (и
+`command_e2e` выключен), раннер не вызывает `process_chat_message`, а
+диспетчеризует настоящий хендлер:
 
 | `command` | хендлер | что проверяет |
 |---|---|---|
@@ -62,6 +64,22 @@ kwargs `enqueue` и возвращает `EnqueueResult.ACCEPTED`, `db` — на
 `prefetched_search`); иначе — последний текст `message.reply`/`message.answer`.
 Неизвестный `command` даёт `status: error`. Валидация требует непустую строку,
 если поле присутствует.
+
+`command_e2e: bool` (по умолчанию `false`) включает настоящий сквозной путь:
+хендлер получает реальный `RequestQueue` (подкласс только считает принятые
+запросы), `queue.work(process)` в отдельной задаче вызывает обёртку
+`process(message, **kwargs)` -> `process_chat_message(message, bot, db=db,
+llm=llm, **kwargs)`, а `done`-событие взводится в `finally`. После
+диспетчеризации раннер ждёт `done` не дольше `config.timeout`. Оцениваемый
+`text` берётся так же, как в чат-пути: `send_burst_messages`, подпись к фото
+или последний `reply`. Фикстуры поиска/медиа и `EvalLLM` действуют и здесь;
+prefetch-колбэк в очередь не передаётся, поэтому `lookup_search_evidence`
+остаётся патченным фикстурой. `command_e2e` требует заданного `command` и
+строго булева типа; без `command` или с небулевым значением `validate_cases`
+возвращает ошибку. Если хендлер только отвечает (например, `/booru` без
+аргументов) и ничего не ставит в очередь, кейс завершается сразу со
+`status: timeout` и `error: "TimeoutError: command did not enqueue"`, не
+дожидаясь полного таймаута.
 
 `safe_mode` применяется только при отсутствии `reply_mode`: `true` означает
 `"safe"`, `false` — `"normal"`. Если заданы оба ключа и они расходятся,
@@ -125,7 +143,7 @@ async def run_case(case: Case, config: RunConfig, seed: int) -> dict
 async def run_cases(cases: list[Case], config: RunConfig) -> dict
 ```
 
-`run_case` использует настоящий `process_chat_message` с временной SQLite, фейковым `Bot` и `Message`, а `send_burst_messages` подменяет, чтобы поймать отправленный текст. Для кейса с `command` вместо пайплайна вызывается соответствующий хендлер с `FakeRequestQueue`; LLM не вызывается, `llm_calls` пуст, `retries = 0`, а `text` строится из очереди или реплики. Статус `empty` сохраняется для пустого ответа и при `allow_empty: true`; в этом случае `quality.passed=True` и есть `quality.empty_allowed=True`. Возвращает:
+`run_case` использует настоящий `process_chat_message` с временной SQLite, фейковым `Bot` и `Message`, а `send_burst_messages` подменяет, чтобы поймать отправленный текст. Для кейса с `command` и без `command_e2e` вместо пайплайна вызывается соответствующий хендлер с `FakeRequestQueue`; LLM не вызывается, `llm_calls` пуст, `retries = 0`, а `text` строится из очереди или реплики. Для `command_e2e` хендлер, настоящий `RequestQueue.work` и `process_chat_message` выполняются в одном контексте фикстур; `text` — реально отправленный ответ/подпись, `llm_calls` и `retries` считаются как в чат-пути. Статус `empty` сохраняется для пустого ответа и при `allow_empty: true`; в этом случае `quality.passed=True` и есть `quality.empty_allowed=True`. Возвращает:
 ```python
 {
   "id": str,
