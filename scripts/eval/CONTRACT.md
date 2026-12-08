@@ -27,6 +27,7 @@ class Case:
     max_chars: int | None = None
     source: str = ""          # ссылка на ROADMAP/тест
     flaky: bool = False       # стохастический кейс: в отчёте есть, в гейт не входит
+    allow_empty: bool = False # пустой ответ — допустимый исход (например, safe mode)
     setup: dict[str, Any] = field(default_factory=dict)
 ```
 
@@ -46,12 +47,20 @@ def validate_cases(cases: list[Case]) -> list[str]
 def evaluate_case(case: Case, text: str) -> dict
 ```
 
+`allow_empty` — строго булев флаг. Если он включён, а текст ответа пустой или
+состоит из пробелов, `evaluate_case` сразу возвращает проходной результат
+(`passed=True`) с маркером `empty_allowed=True`: `expect`, `forbid` и границы
+длины в этом случае не применяются. При `allow_empty: false` пустой ответ
+оценивается как обычно и обычно не проходит `expect`.
+
 `evaluate_case` возвращает:
 ```python
 {"passed": bool, "expect_failed": list[str], "forbid_hit": list[str], "length_ok": bool}
 ```
 
-JSONL: один объект на строку. `id` уникален, `messages` непустой, regex компилируются. `mode` — одно из четырёх значений.
+В ветке разрешённой пустоты добавляется ключ `"empty_allowed": True`.
+
+JSONL: один объект на строку. `id` уникален, `messages` непустой, regex компилируются. `mode` — одно из четырёх значений. `allow_empty` должен быть `bool`, иначе `validate_cases` возвращает ошибку.
 
 ## Раннер
 
@@ -84,7 +93,7 @@ async def run_case(case: Case, config: RunConfig, seed: int) -> dict
 async def run_cases(cases: list[Case], config: RunConfig) -> dict
 ```
 
-`run_case` использует настоящий `process_chat_message` с временной SQLite, фейковым `Bot` и `Message`, а `send_burst_messages` подменяет, чтобы поймать отправленный текст. Возвращает:
+`run_case` использует настоящий `process_chat_message` с временной SQLite, фейковым `Bot` и `Message`, а `send_burst_messages` подменяет, чтобы поймать отправленный текст. Статус `empty` сохраняется для пустого ответа и при `allow_empty: true`; в этом случае `quality.passed=True` и есть `quality.empty_allowed=True`. Возвращает:
 ```python
 {
   "id": str,

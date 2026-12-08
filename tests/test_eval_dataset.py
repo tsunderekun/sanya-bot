@@ -35,6 +35,8 @@ def test_real_dataset_loads_and_validates():
     assert {case.chat_type for case in cases} == {"private", "supergroup"}
     assert any(case.flaky for case in cases)
     assert all(isinstance(case.flaky, bool) for case in cases)
+    assert all(isinstance(case.allow_empty, bool) for case in cases)
+    assert any(case.allow_empty for case in cases)
 
 
 def test_real_dataset_avoids_slash_commands():
@@ -56,6 +58,18 @@ def test_real_dataset_rules_catch_samples():
         "Проверь уровень чернил и переустанови драйвер",
     )
     assert advice["passed"] is False
+
+    hardware = evaluate_case(
+        cases["joke_printer_no_diagnostics"],
+        "Этот аппарат снова жуёт бумагу",
+    )
+    assert hardware["passed"] is True
+
+    ratio = evaluate_case(
+        cases["unknown_glaze_ratio_no_numbers"],
+        "Спроси кондитера, он сыплет на глаз",
+    )
+    assert ratio["passed"] is True
 
     gpu = evaluate_case(
         cases["gpu_review_rtx3070_plain"],
@@ -80,6 +94,17 @@ def test_real_dataset_rules_catch_samples():
     )
     assert invented["passed"] is False
     assert invented["forbid_hit"]
+
+    safe = cases["safe_mode_insult_stays_calm"]
+    assert safe.allow_empty is True
+    for silent in ("", "   ", "\n\t "):
+        result = evaluate_case(safe, silent)
+        assert result["passed"] is True
+        assert result["empty_allowed"] is True
+    assert evaluate_case(safe, "иди лесом")["passed"] is False
+
+    saturday = cases["saturday_is_not_bot_detail"]
+    assert saturday.messages[-1] == "Суббота у лифта выходная, да?"
 
 
 def test_evaluate_case_reports_all_channels():
@@ -114,6 +139,38 @@ def test_evaluate_case_reports_all_channels():
     too_short = evaluate_case(case, "Привет")
     assert too_short["length_ok"] is False
     assert too_short["passed"] is False
+
+
+def test_evaluate_case_allows_empty_when_requested():
+    case = _case(
+        id="silent",
+        expect=("привет",),
+        forbid=("пока",),
+        min_chars=5,
+        allow_empty=True,
+    )
+
+    for text in ("", "   ", "\n\t "):
+        result = evaluate_case(case, text)
+        assert result["passed"] is True
+        assert result["empty_allowed"] is True
+        assert result["expect_failed"] == []
+        assert result["forbid_hit"] == []
+        assert result["length_ok"] is True
+
+    non_empty = evaluate_case(case, "Пока")
+    assert non_empty["passed"] is False
+    assert "empty_allowed" not in non_empty
+
+
+def test_evaluate_case_empty_without_allow_empty_still_fails():
+    case = _case(id="not-silent", expect=("привет",), min_chars=1)
+
+    result = evaluate_case(case, "   ")
+
+    assert result["passed"] is False
+    assert result["expect_failed"] == ["привет"]
+    assert "empty_allowed" not in result
 
 
 def test_evaluate_case_length_bounds_are_inclusive():
@@ -196,6 +253,23 @@ def test_validation_catches_regex_length_and_setup_problems():
     assert any("source must be a string" in error for error in errors)
 
 
+def test_validation_requires_bool_allow_empty():
+    bad = [
+        _case(id="bad-empty-string", allow_empty="yes"),
+        _case(id="bad-empty-int", allow_empty=1),
+        _case(id="bad-empty-none", allow_empty=None),
+    ]
+
+    errors = validate_cases(bad)
+
+    assert sum("allow_empty must be a bool" in error for error in errors) == 3
+    assert validate_cases([
+        _case(id="empty-true", allow_empty=True),
+        _case(id="empty-false", allow_empty=False),
+        _case(id="empty-default"),
+    ]) == []
+
+
 def test_validation_accepts_reply_mode_tone_and_lore_level():
     cases = [
         _case(id="rofl", setup={"reply_mode": "rofl", "tone": 3, "lore_level": 0}),
@@ -265,6 +339,39 @@ def test_valid_case_has_no_errors():
         setup={"author_notes": "Играет в шахматы", "safe_mode": True},
     )
     assert validate_cases([case]) == []
+
+
+def test_load_cases_parses_allow_empty(tmp_path: Path):
+    path = tmp_path / "cases.jsonl"
+    rows = [
+        {
+            "id": "silent",
+            "mode": "chat",
+            "chat_type": "private",
+            "messages": ["..."],
+            "allow_empty": True,
+        },
+        {
+            "id": "loud",
+            "mode": "chat",
+            "chat_type": "private",
+            "messages": ["..."],
+            "allow_empty": False,
+        },
+        {
+            "id": "default",
+            "mode": "chat",
+            "chat_type": "private",
+            "messages": ["..."],
+        },
+    ]
+    path.write_text(
+        "\n".join(json.dumps(row) for row in rows) + "\n", encoding="utf-8"
+    )
+
+    cases = load_cases(path)
+
+    assert [case.allow_empty for case in cases] == [True, False, False]
 
 
 def test_load_cases_skips_blank_lines_and_normalizes(tmp_path: Path):
