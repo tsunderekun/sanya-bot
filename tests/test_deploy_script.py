@@ -67,7 +67,7 @@ def test_help_prints_usage_and_flags() -> None:
 
     assert result.returncode == 0, result.stderr
     assert "Usage: scripts/deploy.sh" in result.stdout
-    for flag in ("--help", "--dry-run", "--skip-tests", "--rollback"):
+    for flag in ("--help", "--dry-run", "--skip-tests", "--install-deps", "--rollback"):
         assert flag in result.stdout, flag
     for variable in (
         "DEPLOY_HOST",
@@ -95,6 +95,7 @@ def test_dry_run_skip_tests_prints_every_step() -> None:
         "Streaming git archive",
         "Writing REVISION",
         "Removing legacy files",
+        "Checking server dependencies",
         "Restarting",
         "journalctl",
     )
@@ -146,6 +147,51 @@ def test_dry_run_skip_tests_prints_every_step() -> None:
 
     # Dry-run must never reach the server: the ssh binary does not exist at all.
     assert result.returncode == 0
+
+
+def test_dry_run_checks_server_dependencies_before_restart() -> None:
+    result = run_deploy(
+        "--dry-run",
+        "--skip-tests",
+        DEPLOY_SSH="/nonexistent/ssh-binary",
+    )
+
+    assert result.returncode == 0, result.stderr
+    output = result.stdout
+
+    # The venv is import-checked on the server before the service restarts.
+    assert "venv/bin/python -c 'import httpx, aiogram, aiohttp_socks'" in output
+    assert "Checking server dependencies" in output
+    assert output.index("import httpx") < output.index(
+        "Restarting"
+    ), "dependency check must run before the restart"
+
+    # Without --install-deps a normal deploy never runs pip.
+    assert "pip install" not in output
+    assert "Skipping dependency installation" in output
+
+
+def test_dry_run_install_deps_prints_pip_install() -> None:
+    result = run_deploy(
+        "--dry-run",
+        "--skip-tests",
+        "--install-deps",
+        DEPLOY_SSH="/nonexistent/ssh-binary",
+    )
+
+    assert result.returncode == 0, result.stderr
+    output = result.stdout
+
+    assert "Installing server dependencies from requirements.txt" in output
+    assert (
+        "venv/bin/python -m pip install --disable-pip-version-check --quiet "
+        "-r requirements.txt" in output
+    )
+    assert "Skipping dependency installation" not in output
+    assert output.index("pip install") < output.index(
+        "import httpx"
+    ), "pip install must run before the import check"
+    assert output.index("import httpx") < output.index("Restarting")
 
 
 @pytest.mark.parametrize(

@@ -27,6 +27,7 @@ fi
 
 DRY_RUN=0
 SKIP_TESTS=0
+INSTALL_DEPS=0
 ROLLBACK=0
 
 # Parent directory of DEPLOY_PATH; backups live next to the install dir.
@@ -55,6 +56,8 @@ Options:
   --dry-run      Print every local and remote command without changing
                  anything. Does not contact the server.
   --skip-tests   Skip pytest and ruff checks.
+  --install-deps Install server dependencies from requirements.txt before
+                 checking them. Off by default.
   --rollback     Restore the newest server-side backup and restart the
                  service. Skips tests and the working-tree checks.
 
@@ -174,6 +177,18 @@ remove_legacy_files() {
 	log "Removing legacy files on the server"
 	run_remote "cd $(quote "$DEPLOY_PATH")
 rm -f -- scripts/eval/cases.jsonl pytest.ini"
+}
+
+install_dependencies() {
+	log "Installing server dependencies from requirements.txt"
+	run_remote "cd $(quote "$DEPLOY_PATH")
+venv/bin/python -m pip install --disable-pip-version-check --quiet -r requirements.txt"
+}
+
+check_dependencies() {
+	log "Checking server dependencies in $DEPLOY_PATH/venv"
+	run_remote "cd $(quote "$DEPLOY_PATH")
+venv/bin/python -c 'import httpx, aiogram, aiohttp_socks'"
 }
 
 restart_service() {
@@ -297,6 +312,17 @@ deploy() {
 		fail_and_restore "Deploy failed while removing legacy files"
 	fi
 
+	if ((INSTALL_DEPS)); then
+		if ! install_dependencies; then
+			fail_and_restore "Deploy failed while installing server dependencies"
+		fi
+	else
+		log "Skipping dependency installation (pass --install-deps to run pip)"
+	fi
+	if ! check_dependencies; then
+		fail_and_restore "Server venv cannot import httpx, aiogram or aiohttp_socks"
+	fi
+
 	if ! restart_service || ! wait_until_active || ! check_journal; then
 		fail_and_restore "Deploy health check failed after restart"
 	fi
@@ -314,6 +340,9 @@ while (($#)); do
 		;;
 	--skip-tests)
 		SKIP_TESTS=1
+		;;
+	--install-deps)
+		INSTALL_DEPS=1
 		;;
 	--rollback)
 		ROLLBACK=1
