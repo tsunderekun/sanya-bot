@@ -6,6 +6,7 @@ import sys
 import tempfile
 import unittest
 from pathlib import Path
+from time import monotonic
 from types import SimpleNamespace
 from unittest.mock import AsyncMock, patch
 
@@ -967,3 +968,88 @@ class CommandResultTextTests(unittest.TestCase):
             return runner._command_result_text(queue, message)
 
         self.assertEqual(asyncio.run(exercise()), "новое")
+
+
+class CommandEndToEndTests(unittest.IsolatedAsyncioTestCase):
+    """``command_e2e`` runs the handler, the real queue worker and the pipeline."""
+
+    async def test_search_command_reaches_pipeline_and_llm_answer(self):
+        case = make_case(
+            messages=("/s RTX 3070",),
+            command="search",
+            command_e2e=True,
+            expect=(r"3070", r"8 GB"),
+            setup={
+                "web_search": True,
+                "search_snippets": "RTX 3070 has 8 GB GDDR6",
+            },
+        )
+        llm = FakeLLM(["У 3070 8 GB GDDR6, норм карта"])
+
+        result = await run_case(case, RunConfig(), 42, llm=llm)
+
+        self.assertEqual(result["status"], "ok")
+        self.assertIn("3070", result["text"])
+        self.assertIn("8 GB", result["text"])
+        self.assertTrue(result["quality"]["passed"])
+        # The fixture snippet proves the handler reached process_chat_message.
+        self.assertIn("RTX 3070 has 8 GB GDDR6", str(llm.requests[0]["messages"]))
+
+    async def test_booru_command_caption_is_the_answer(self):
+        case = make_case(
+            messages=("/booru mlp, solo, safe",),
+            command="booru",
+            command_e2e=True,
+            setup={"booru_art": True},
+        )
+        llm = FakeLLM(["Держи буру-слоп"])
+
+        result = await run_case(case, RunConfig(), 42, llm=llm)
+
+        self.assertEqual(result["status"], "ok")
+        self.assertEqual(result["text"], "Держи буру-слоп")
+
+    async def test_pic_command_caption_is_the_answer(self):
+        case = make_case(
+            messages=("/pic трамвай ночью",),
+            command="pic",
+            command_e2e=True,
+            setup={"image_art": True},
+        )
+        llm = FakeLLM(["Держи пикчу с трамваем"])
+
+        result = await run_case(case, RunConfig(), 42, llm=llm)
+
+        self.assertEqual(result["status"], "ok")
+        self.assertEqual(result["text"], "Держи пикчу с трамваем")
+
+    async def test_reply_only_command_times_out_without_hanging(self):
+        case = make_case(
+            messages=("/booru",),
+            command="booru",
+            command_e2e=True,
+        )
+        started = monotonic()
+
+        result = await run_case(
+            case, RunConfig(timeout=0.1), 42, llm=FakeLLM([])
+        )
+
+        self.assertEqual(result["status"], "timeout")
+        self.assertIn("command did not enqueue", result["error"])
+        self.assertLess(monotonic() - started, 5)
+
+    async def test_non_e2e_command_still_uses_fake_queue(self):
+        case = make_case(
+            messages=("/s 4070 авито",),
+            command="search",
+            command_e2e=False,
+        )
+
+        result = await run_case(case, RunConfig(), 42, llm=FakeLLM([]))
+
+        self.assertEqual(result["status"], "ok")
+        self.assertEqual(
+            result["text"],
+            "enqueue kind=search force_search_query='4070 авито'",
+        )

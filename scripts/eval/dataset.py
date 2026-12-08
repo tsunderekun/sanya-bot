@@ -54,6 +54,7 @@ CASE_KEYS = frozenset(
         "allow_empty",
         "setup",
         "command",
+        "command_e2e",
     }
 )
 
@@ -79,6 +80,10 @@ class Case:
     # Slash-command handler to invoke instead of the chat pipeline:
     # search | pic | booru | code | prompt | idea | gpu | help.
     command: str | None = None
+    # Run the command through the real ``RequestQueue.work`` and then the
+    # normal ``process_chat_message`` pipeline instead of only inspecting what
+    # the handler enqueues.
+    command_e2e: bool = False
 
 
 @lru_cache(maxsize=1024)
@@ -149,6 +154,7 @@ def load_cases(path: Path) -> list[Case]:
                     allow_empty=raw.get("allow_empty", False),
                     setup=setup,
                     command=command,
+                    command_e2e=raw.get("command_e2e", False),
                 )
             )
     return cases
@@ -223,6 +229,15 @@ def validate_cases(cases: list[Case]) -> list[str]:
         ):
             errors.append(
                 f"case {case_id}: command must be a non-empty string when present"
+            )
+
+        if not isinstance(case.command_e2e, bool):
+            errors.append(f"case {case_id}: command_e2e must be a bool")
+        elif case.command_e2e and not (
+            isinstance(case.command, str) and case.command.strip()
+        ):
+            errors.append(
+                f"case {case_id}: command_e2e requires command to be set"
             )
 
         if not isinstance(case.setup, dict):

@@ -55,11 +55,21 @@ python -m scripts.eval.cli run --base-url http://127.0.0.1:11435
   `booru` (`/booru`, `/r34`), `code` (`/код`), `prompt` (`/промпт`),
   `idea` (`/идея`), `gpu` (`/оцени`), `help` (`/help`). Последняя реплика
   `messages` уходит в хендлер дословно, без упоминания бота — даже в
-  супергруппе. Оцениваемый `text` — `enqueue kind=...` и все непустые
-  параметры запроса, если хендлер что-то поставил в очередь, иначе последний
-  текст `message.reply`/`message.answer`. LLM и сетевые фикстуры для таких
-  кейсов не вызываются: проверяется только то, что команда ставит в очередь
-  или отвечает.
+  супергруппе.
+- `command_e2e` — булев флаг (по умолчанию `false`), требует заданного
+  `command`. Без него кейс проверяет только диспетчеризацию: `FakeRequestQueue`
+  копит `enqueue`-kwargs, оцениваемый `text` — `enqueue kind=...` и все
+  непустые параметры запроса, иначе последний текст
+  `message.reply`/`message.answer`; LLM и сетевые фикстуры не вызываются.
+  С `command_e2e: true` хендлер отправляет запрос в настоящий
+  `RequestQueue`, его worker вызывает `process_chat_message`, а `text` — то,
+  что реально ушло бы в Telegram (`send_burst_messages`, подпись к фото или
+  последний `reply`). Поэтому работают `expect`/`forbid` по ответу модели, а
+  фикстуры (`web_search`, `search_snippets`, `booru_art`, `image_art`) и
+  `FakeLLM` остаются авторитетными. Если хендлер только отвечает (например,
+  `/booru` без аргументов) и ничего не ставит в очередь, кейс сразу получает
+  `status: timeout` с ошибкой `command did not enqueue`, а не ждёт полный
+  `timeout` прогона.
 - `safe_mode` — старый булев алиас: `true` → `reply_mode: "safe"`,
   `false` → `reply_mode: "normal"`. Работает, только если `reply_mode` не задан;
   противоречивая пара отклоняется валидацией.
@@ -76,6 +86,7 @@ python -m scripts.eval.cli run --base-url http://127.0.0.1:11435
 ```json
 {"id":"short_name","mode":"chat","chat_type":"private","messages":["..."],"expect":["..."],"forbid":["..."],"source":"ROADMAP.md:..."}
 {"id":"search_rtx3070","mode":"chat","chat_type":"private","messages":["/s 4070 авито"],"command":"search","expect":["kind=search"],"source":"tests/test_commands.py:..."}
+{"id":"search_rtx3070_e2e","mode":"chat","chat_type":"private","messages":["/s RTX 3070"],"command":"search","command_e2e":true,"setup":{"web_search":true,"search_snippets":"RTX 3070 has 8 GB GDDR6"},"expect":["3070","8 GB"],"source":"ROADMAP.md:..."}
 ```
 
 Правила:
@@ -93,11 +104,14 @@ python -m scripts.eval.cli run --base-url http://127.0.0.1:11435
    допустимый ответ (safe mode), добавьте `"allow_empty": true`, чтобы пустой
    текст проходил кейс, а не считался провалом.
 6. Для слэш-команды укажите `"command"` и положите саму команду в последнюю
-   реплику `messages`. Такой кейс проверяет `enqueue`-параметры или текст
-   ответа, а не ответ модели: `expect`/`forbid` матчатся по строке
+   реплику `messages`. Без `command_e2e` такой кейс проверяет `enqueue`-параметры
+   или текст ответа, а не ответ модели: `expect`/`forbid` матчатся по строке
    `enqueue kind=search force_search_query='4070 авито'` или по реплике
-   хендлера. Значение `command` — непустая строка из списка выше; неизвестное
-   имя даёт `status: error`.
+   хендлера. С `"command_e2e": true` команда проходит настоящий
+   `RequestQueue.work` и `process_chat_message`, поэтому `expect`/`forbid`
+   матчатся по ответу модели/подписи к фото, а не по `enqueue`. Значение
+   `command` — непустая строка из списка выше; неизвестное имя даёт
+   `status: error`, а `command_e2e` без `command` не проходит валидацию.
 7. Для детерминизма eval не ходит в сеть: веб-поиск, картинки и Booru
    возвращают фикстуры из `setup` (`web_search`, `search_snippets`,
    `search_urls`, `booru_art`, `image_art`) или пустой результат. Фикстуры
@@ -193,7 +207,9 @@ python -m scripts.eval.cli coverage --cases scripts/eval/cases_v9.jsonl \
 
 - Кейсы идут последовательно: `random.seed` глобальный, параллелить нельзя.
 - Слэш-команды прогоняются только через `command` и только восемь
-  хендлеров из списка выше. Колбэки инлайн-кнопок, панели настроек и команды
+  хендлеров из списка выше. `command_e2e` использует настоящий
+  `RequestQueue.work`, но без prefetch-колбэка поиска: фикстуры раннера
+  остаются авторитетными. Колбэки инлайн-кнопок, панели настроек и команды
   вне списка не поддерживаются; для них раннер по-прежнему вызывает только
   `process_chat_message` либо возвращает `status: error` на неизвестный
   `command`.

@@ -565,3 +565,61 @@ def test_validation_rejects_empty_command():
 def test_command_defaults_to_none():
     assert _case(id="plain").command is None
     assert _case(id="plain", command=None).command is None
+
+
+def test_load_cases_parses_command_e2e(tmp_path: Path):
+    path = tmp_path / "cases.jsonl"
+    rows = [
+        {
+            "id": "e2e",
+            "mode": "chat",
+            "chat_type": "private",
+            "messages": ["/s RTX 3070"],
+            "command": "search",
+            "command_e2e": True,
+        },
+        {
+            "id": "dispatch-only",
+            "mode": "chat",
+            "chat_type": "private",
+            "messages": ["/s RTX 3070"],
+            "command": "search",
+            "command_e2e": False,
+        },
+        {
+            "id": "plain",
+            "mode": "chat",
+            "chat_type": "private",
+            "messages": ["привет"],
+        },
+    ]
+    path.write_text(
+        "\n".join(json.dumps(row, ensure_ascii=False) for row in rows) + "\n",
+        encoding="utf-8",
+    )
+
+    cases = load_cases(path)
+
+    assert [case.command_e2e for case in cases] == [True, False, False]
+    assert validate_cases(cases) == []
+
+
+def test_validation_requires_command_for_command_e2e_and_bool_type():
+    cases = [
+        _case(id="no-command", command_e2e=True),
+        _case(id="bad-type", command="help", command_e2e="yes"),
+        _case(id="valid-on", command="help", command_e2e=True),
+        _case(id="valid-off", command="help", command_e2e=False),
+    ]
+
+    errors = validate_cases(cases)
+
+    assert sum("command_e2e requires command" in error for error in errors) == 1
+    assert sum("command_e2e must be a bool" in error for error in errors) == 1
+    assert validate_cases(
+        [
+            _case(id="valid-on", command="help", command_e2e=True),
+            _case(id="valid-off", command="help", command_e2e=False),
+            _case(id="default"),
+        ]
+    ) == []

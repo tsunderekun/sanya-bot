@@ -19,6 +19,7 @@ import re
 import subprocess
 import sys
 import tempfile
+from contextlib import contextmanager
 from dataclasses import dataclass
 from datetime import datetime, timezone
 from enum import Enum
@@ -38,7 +39,7 @@ from sanya.memory import TOKEN_TARGET, fit_prompt
 from sanya.prompts import SYSTEM_PROMPT
 from sanya.repository import Repository
 from sanya.services.chat import process_chat_message
-from sanya.services.queue import EnqueueResult, Request
+from sanya.services.queue import EnqueueResult, Request, RequestQueue
 from sanya.services.search import SearchEvidence
 
 if TYPE_CHECKING:
@@ -394,6 +395,67 @@ class FakeRequestQueue:
         return None
 
 
+class _TrackingRequestQueue(RequestQueue):
+    """Real queue that counts accepted requests for ``command_e2e`` cases.
+
+    The count lets ``run_case`` tell "handler replied instead of queueing" apart
+    from "handler queued a request and the worker is still processing it", so an
+    empty-args command fails immediately instead of waiting for the full case
+    timeout.
+    """
+
+    def __init__(self) -> None:
+        super().__init__()
+        self.accepted = 0
+
+    async def enqueue(self, message: Any, **kwargs: Any) -> EnqueueResult:
+        result = await super().enqueue(message, **kwargs)
+        if result is EnqueueResult.ACCEPTED:
+            self.accepted += 1
+        return result
+
+
+@contextmanager
+def _patched_pipeline(
+    capture: _SentCapture,
+    *,
+    web_search: bool,
+    search_snippets: str,
+    evidence: SearchEvidence,
+    image_result: Any,
+    booru_result: Any,
+):
+    """Patch Telegram delivery and network side channels for a pipeline run."""
+    with (
+        patch("sanya.services.chat.send_burst_messages", capture),
+        patch("sanya.services.chat.keep_typing", AsyncMock()),
+        # Eval runs are offline and deterministic: SearXNG/DuckDuckGo,
+        # image search and Booru return fixtures from ``setup`` or
+        # nothing at all, never the network.
+        patch("sanya.services.chat.ENABLE_WEB_SEARCH", web_search),
+        patch(
+            "sanya.services.chat.lookup_snippets",
+            AsyncMock(return_value=search_snippets),
+        ),
+        patch(
+            "sanya.services.chat.lookup_search_evidence",
+            AsyncMock(return_value=evidence),
+        ),
+        patch(
+            "sanya.services.chat.search_and_download_image",
+            AsyncMock(return_value=image_result),
+        ),
+        patch(
+            "sanya.services.chat.search_and_download_booru_image",
+            AsyncMock(return_value=booru_result),
+        ),
+        patch("sanya.services.chat.send_sanya_sticker", AsyncMock()),
+        patch("sanya.services.chat.automatic_sticker", return_value=False),
+        patch("sanya.services.chat.CHAT_STICKER_CHANCE", 0.0),
+    ):
+        yield
+
+
 class _SentCapture:
     """Stand-in for ``send_burst_messages`` that records what the bot sent."""
 
@@ -446,7 +508,7 @@ async def _run_command(
     message: SimpleNamespace,
     bot: SimpleNamespace,
     db: Database,
-    queue: FakeRequestQueue,
+    queue: RequestQueue | FakeRequestQueue,
 ) -> None:
     """Dispatch ``case.command`` to the real handler with eval doubles."""
     command = getattr(case, "command", None)
@@ -496,6 +558,24 @@ def _command_result_text(queue: FakeRequestQueue, message: SimpleNamespace) -> s
         if isinstance(raw, str):
             return html.unescape(raw)
     return ""
+
+
+def _answer_text(
+    bot: SimpleNamespace, message: SimpleNamespace | None
+) -> tuple[str, str]:
+    """Extract (photo caption, last reply text) from a finished pipeline run."""
+    photo_caption = ""
+    if bot.send_photo.await_count:
+        caption = bot.send_photo.await_args.kwargs.get("caption")
+        if isinstance(caption, str):
+            photo_caption = html.unescape(caption)
+    reply_text = ""
+    if message is not None and message.reply.await_count:
+        call = message.reply.await_args_list[-1]
+        raw_reply = call.args[0] if call.args else call.kwargs.get("text")
+        if isinstance(raw_reply, str):
+            reply_text = html.unescape(raw_reply)
+    return photo_caption, reply_text
 
 
 def _evaluate_case(case: Case, text: str) -> dict:
@@ -597,7 +677,55 @@ async def run_case(
                 await _seed(db, case, chat_id)
                 message = _build_message(case, chat_id)
                 bot = _build_bot()
-                if getattr(case, "command", None):
+                command = getattr(case, "command", None)
+                pipeline_patches = _patched_pipeline(
+                    capture,
+                    web_search=web_search,
+                    search_snippets=search_snippets,
+                    evidence=evidence,
+                    image_result=image_result,
+                    booru_result=booru_result,
+                )
+                if command and getattr(case, "command_e2e", False):
+                    # End-to-end command: the real handler feeds the real
+                    # RequestQueue, whose worker calls process_chat_message.
+                    with pipeline_patches:
+                        queue = _TrackingRequestQueue()
+                        done = asyncio.Event()
+
+                        async def process(message, **kwargs):
+                            try:
+                                await process_chat_message(
+                                    message, bot, db=db, llm=llm, **kwargs
+                                )
+                            finally:
+                                done.set()
+
+                        worker = asyncio.create_task(queue.work(process))
+                        try:
+                            await asyncio.wait_for(
+                                _run_command(case, message, bot, db, queue),
+                                timeout=config.timeout,
+                            )
+                            if not queue.accepted:
+                                # A reply (e.g. empty args) never enqueues, so
+                                # waiting for ``done`` would only burn the
+                                # whole timeout.
+                                raise TimeoutError("command did not enqueue")
+                            try:
+                                await asyncio.wait_for(
+                                    done.wait(), timeout=config.timeout
+                                )
+                            except TimeoutError as exc:
+                                raise TimeoutError(
+                                    "command did not finish processing"
+                                ) from exc
+                        finally:
+                            worker.cancel()
+                            await asyncio.gather(worker, return_exceptions=True)
+                            await queue.close()
+                        photo_caption, reply_text = _answer_text(bot, message)
+                elif command:
                     # Command cases bypass the chat pipeline, its LLM and the
                     # network fixtures: the handler only enqueues or replies.
                     queue = FakeRequestQueue()
@@ -607,54 +735,12 @@ async def run_case(
                     )
                     command_text = _command_result_text(queue, message)
                 else:
-                    with (
-                        patch(
-                            "sanya.services.chat.send_burst_messages",
-                            capture,
-                        ),
-                        patch("sanya.services.chat.keep_typing", AsyncMock()),
-                        # Eval runs are offline and deterministic: SearXNG/DuckDuckGo,
-                        # image search and Booru return fixtures from ``setup`` or
-                        # nothing at all, never the network.
-                        patch("sanya.services.chat.ENABLE_WEB_SEARCH", web_search),
-                        patch(
-                            "sanya.services.chat.lookup_snippets",
-                            AsyncMock(return_value=search_snippets),
-                        ),
-                        patch(
-                            "sanya.services.chat.lookup_search_evidence",
-                            AsyncMock(return_value=evidence),
-                        ),
-                        patch(
-                            "sanya.services.chat.search_and_download_image",
-                            AsyncMock(return_value=image_result),
-                        ),
-                        patch(
-                            "sanya.services.chat.search_and_download_booru_image",
-                            AsyncMock(return_value=booru_result),
-                        ),
-                        patch("sanya.services.chat.send_sanya_sticker", AsyncMock()),
-                        patch(
-                            "sanya.services.chat.automatic_sticker",
-                            return_value=False,
-                        ),
-                        patch("sanya.services.chat.CHAT_STICKER_CHANCE", 0.0),
-                    ):
+                    with pipeline_patches:
                         await asyncio.wait_for(
                             process_chat_message(message, bot, db=db, llm=llm, **extra),
                             timeout=config.timeout,
                         )
-                        if bot.send_photo.await_count:
-                            caption = bot.send_photo.await_args.kwargs.get("caption")
-                            if isinstance(caption, str):
-                                photo_caption = html.unescape(caption)
-                        if message is not None and message.reply.await_count:
-                            call = message.reply.await_args_list[-1]
-                            raw_reply = (
-                                call.args[0] if call.args else call.kwargs.get("text")
-                            )
-                            if isinstance(raw_reply, str):
-                                reply_text = html.unescape(raw_reply)
+                        photo_caption, reply_text = _answer_text(bot, message)
     except (TimeoutError, httpx.TimeoutException) as exc:
         status = "timeout"
         error = f"{type(exc).__name__}: {exc}"
@@ -669,7 +755,7 @@ async def run_case(
                 pass
 
     # Booru/pic answers are the photo caption; text cases keep priority.
-    if getattr(case, "command", None):
+    if getattr(case, "command", None) and not getattr(case, "command_e2e", False):
         text = command_text
     else:
         text = capture.texts[-1] if capture.texts else (photo_caption or reply_text)
