@@ -26,6 +26,7 @@ BOT_TOKEN = os.getenv("TELEGRAM_BOT_TOKEN", "")
 OPENAI_BASE_URL = os.getenv("OPENAI_BASE_URL", "http://localhost:11434")
 MODEL_NAME = os.getenv("MODEL_NAME", "sanya:latest")
 VISION_MODEL_NAME = os.getenv("VISION_MODEL_NAME", "moondream:latest")
+VISION_FALLBACK_MODEL = os.getenv("VISION_FALLBACK_MODEL", "moondream:latest")
 
 
 def _keep_alive(raw: str) -> int | str:

@@ -14,6 +14,7 @@ from .config import (
     NUM_PREDICT_THINK,
     OLLAMA_KEEP_ALIVE,
     OPENAI_BASE_URL,
+    VISION_FALLBACK_MODEL,
     VISION_MODEL_NAME,
 )
 from .memory import TOKEN_TARGET, Turn, fit_prompt
@@ -285,8 +286,27 @@ class Ollama:
         }
         try:
             async with self._lock:
-                content, _ = await self._post(payload, timeout=45.0)
-            return content
+                try:
+                    content, _ = await self._post(payload, timeout=45.0)
+                    return content
+                except httpx.HTTPStatusError as error:
+                    status = error.response.status_code
+                    if status not in (400, 404):
+                        raise
+                    fallback = {**payload, "model": VISION_FALLBACK_MODEL}
+                    log.warning(
+                        "Vision-модель %s отклонила запрос (HTTP %s), пробую %s",
+                        VISION_MODEL_NAME,
+                        status,
+                        VISION_FALLBACK_MODEL,
+                    )
+                    content, _ = await self._post(fallback, timeout=45.0)
+                log.info(
+                    "Vision-анализ выполнен запасной моделью %s вместо %s",
+                    VISION_FALLBACK_MODEL,
+                    VISION_MODEL_NAME,
+                )
+                return content
         except (httpx.HTTPError, ValueError, TypeError, KeyError, AttributeError):
             log.exception("Ошибка vision-анализа")
             return ""
