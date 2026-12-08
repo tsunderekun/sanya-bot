@@ -11,6 +11,7 @@ from sanya.services.chat import (
     _neutralize_handle,
     _plan_evidence,
     _retry_with_pinned_facts,
+    _strip_old_self_facts,
 )
 from sanya.services.render import CHAT_FAILURE_REPLIES, Mode
 
@@ -132,6 +133,19 @@ class EvidencePlanTests(unittest.TestCase):
         self.assertTrue(plan.use_notes)
         self.assertTrue(plan.use_history)
         self.assertIn("Согласуй", plan.directive)
+
+
+class SelfFactCleanupTests(unittest.TestCase):
+    def test_old_self_fact_is_removed_but_identity_stays(self):
+        notes = [
+            "Лор о собеседнике: Это не Саня; Eval (@eval_user); Пользователь любит джаз."
+        ]
+        cleaned = _strip_old_self_facts(notes)
+        self.assertEqual(cleaned, ["Лор о собеседнике: Это не Саня; Eval (@eval_user)"])
+
+    def test_note_without_self_fact_is_unchanged(self):
+        notes = ["Лор конфы: У Коляна RTX 3060."]
+        self.assertEqual(_strip_old_self_facts(notes), notes)
 
 
 class HandleNeutralizationTests(unittest.TestCase):
