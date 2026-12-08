@@ -322,6 +322,49 @@ class SeedTests(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(settings.style.lore, 0)
 
 
+class FixtureHelperTests(unittest.TestCase):
+    def test_search_evidence_splits_urls_and_keeps_snippets(self):
+        evidence = runner._search_evidence(
+            {
+                "search_snippets": "Источник 1: RTX 3070 стоит дорого",
+                "search_urls": (
+                    "https://a.example/one\n"
+                    "https://b.example/two, https://c.example/three\n\n"
+                ),
+            }
+        )
+
+        self.assertEqual(evidence.snippets, "Источник 1: RTX 3070 стоит дорого")
+        self.assertEqual(
+            evidence.urls,
+            (
+                "https://a.example/one",
+                "https://b.example/two",
+                "https://c.example/three",
+            ),
+        )
+
+    def test_search_evidence_defaults_are_empty(self):
+        empty = runner._search_evidence({})
+
+        self.assertEqual(empty.snippets, "")
+        self.assertEqual(empty.urls, ())
+        self.assertEqual(runner._search_evidence(None).urls, ())
+
+
+class BuildBotTests(unittest.IsolatedAsyncioTestCase):
+    async def test_bot_has_awaitable_photo_and_download_mocks(self):
+        bot = runner._build_bot()
+
+        self.assertIsInstance(bot.send_photo, AsyncMock)
+        self.assertIsInstance(bot.download, AsyncMock)
+
+        await bot.send_photo(1, photo=b"png", caption="подпись")
+
+        bot.send_photo.assert_awaited_once()
+        self.assertEqual(bot.send_photo.await_args.kwargs["caption"], "подпись")
+
+
 class RunCaseTests(unittest.IsolatedAsyncioTestCase):
     async def test_success_runs_real_pipeline_with_history(self):
         case = make_case(messages=("первый вопрос", "привет братан"))
@@ -485,6 +528,80 @@ class RunCaseTests(unittest.IsolatedAsyncioTestCase):
             fake_process.await_args.kwargs["force_gpu_query"], "RTX 3070"
         )
 
+    async def test_force_search_and_media_queries_are_forwarded(self):
+        fake_process = AsyncMock()
+        llm = FakeLLM([])
+        with (
+            patch.object(runner, "process_chat_message", fake_process),
+            patch.object(runner, "_evaluate_case", return_value=dict(PASSED)),
+        ):
+            await run_case(
+                make_case(
+                    setup={
+                        "force_search_query": "цена rtx 3070",
+                        "force_booru_query": "mlp, solo, safe",
+                        "force_image_query": "tf2 scout",
+                    }
+                ),
+                RunConfig(),
+                42,
+                llm=llm,
+            )
+
+        kwargs = fake_process.await_args.kwargs
+        self.assertEqual(kwargs["force_search_query"], "цена rtx 3070")
+        self.assertEqual(kwargs["force_booru_query"], "mlp, solo, safe")
+        self.assertEqual(kwargs["force_image_query"], "tf2 scout")
+        self.assertNotIn("force_gpu_query", kwargs)
+
+    async def test_search_fixture_reaches_the_model_and_source_urls(self):
+        case = make_case(
+            messages=("сколько стоит rtx 3070",),
+            setup={
+                "force_search_query": "цена rtx 3070",
+                "web_search": True,
+                "search_snippets": "RTX 3070 стоит 50000 рублей",
+                "search_urls": (
+                    "https://shop.example/rtx\nhttps://news.example/rtx"
+                ),
+            },
+        )
+        llm = FakeLLM(["Примерно 50000 рублей"])
+        result = await run_case(case, RunConfig(), 42, llm=llm)
+
+        self.assertEqual(result["status"], "ok")
+        self.assertIn("50000 рублей", str(llm.requests[0]["messages"]))
+        self.assertIn("https://shop.example/rtx", result["text"])
+        self.assertTrue(result["quality"]["passed"])
+
+    async def test_booru_fixture_caption_becomes_evaluable_text(self):
+        case = make_case(
+            messages=("скинь буру",),
+            expect=(r"Держи",),
+            setup={"force_booru_query": "mlp, solo, safe", "booru_art": True},
+        )
+        llm = FakeLLM(["Держи буру-слоп"])
+        with patch("sanya.services.chat.ask_booru_confirmation", AsyncMock()) as ask:
+            result = await run_case(case, RunConfig(), 42, llm=llm)
+
+        self.assertEqual(result["status"], "ok")
+        self.assertEqual(result["text"], "Держи буру-слоп")
+        self.assertTrue(result["quality"]["passed"])
+        ask.assert_not_awaited()
+
+    async def test_image_fixture_caption_becomes_evaluable_text(self):
+        case = make_case(
+            messages=("скинь пикчу", "tf2 scout"),
+            expect=(r"Держи",),
+            setup={"force_image_query": "tf2 scout", "image_art": True},
+        )
+        llm = FakeLLM(["Держи пикчу"])
+        result = await run_case(case, RunConfig(), 42, llm=llm)
+
+        self.assertEqual(result["status"], "ok")
+        self.assertEqual(result["text"], "Держи пикчу")
+        self.assertTrue(result["quality"]["passed"])
+
     async def test_web_search_is_disabled_for_the_pipeline(self):
         seen = []
 
@@ -501,6 +618,25 @@ class RunCaseTests(unittest.IsolatedAsyncioTestCase):
 
         self.assertEqual(result["status"], "ok")
         self.assertEqual(seen, [False])
+
+    async def test_web_search_fixture_enables_search(self):
+        seen = []
+
+        def spy(mode, *, enabled, insult):
+            seen.append(enabled)
+            return False
+
+        llm = FakeLLM(["Норм братан"])
+        with (
+            patch.object(runner, "_evaluate_case", return_value=dict(PASSED)),
+            patch("sanya.services.chat.may_search", side_effect=spy),
+        ):
+            result = await run_case(
+                make_case(setup={"web_search": True}), RunConfig(), 42, llm=llm
+            )
+
+        self.assertEqual(result["status"], "ok")
+        self.assertEqual(seen, [True])
 
     async def test_random_is_seeded_per_run(self):
         import random as random_module
