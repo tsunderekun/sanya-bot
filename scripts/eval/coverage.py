@@ -39,6 +39,45 @@ def _percent(count: int, total: int) -> str:
     return f"{share:.1f}%"
 
 
+def _matrix_gaps(cases: list[Case]) -> list[str]:
+    """Gaps for every canonical ``mode × chat_type`` slice with no cases."""
+    matrix = Counter((case.mode, case.chat_type) for case in cases)
+    gaps: list[str] = []
+    for mode in MODE_ORDER:
+        for chat_type in CHAT_TYPE_ORDER:
+            if matrix.get((mode, chat_type), 0) == 0:
+                gaps.append(f"- нет кейсов: {mode} × {chat_type}")
+    return gaps
+
+
+def _setup_gaps(cases: list[Case]) -> list[str]:
+    """Unused known setup keys, in the same order as the setup table."""
+    counts: Counter[str] = Counter()
+    for case in cases:
+        counts.update(case.setup.keys())
+    return [
+        f"- setup.{key}: 0 кейсов"
+        for key in SETUP_KEY_ORDER
+        if counts.get(key, 0) == 0
+    ]
+
+
+def coverage_gaps(
+    cases: list[Case], *, include_setup: bool = False
+) -> list[str]:
+    """Return human-readable coverage gaps for ``cases``.
+
+    The mode × chat_type matrix is the release gate: every slice must have at
+    least one case. Setup keys are optional by design, so unused ones are only
+    added on request (``include_setup=True``) for the informational report and
+    must not fail the CLI by default.
+    """
+    gaps = _matrix_gaps(cases)
+    if include_setup:
+        gaps.extend(_setup_gaps(cases))
+    return gaps
+
+
 def build_coverage(cases: list[Case]) -> str:
     """Render a deterministic Markdown coverage report for ``cases``."""
     total = len(cases)
@@ -108,14 +147,7 @@ def build_coverage(cases: list[Case]) -> str:
         count = setup_counts.get(key, 0)
         lines.append(f"| {key} | {count} | {_percent(count, total)} |")
 
-    gaps: list[str] = []
-    for mode in modes:
-        for chat_type in chat_types:
-            if matrix.get((mode, chat_type), 0) == 0:
-                gaps.append(f"- нет кейсов: {mode} × {chat_type}")
-    for key in setup_keys:
-        if setup_counts.get(key, 0) == 0:
-            gaps.append(f"- setup.{key}: 0 кейсов")
+    gaps = coverage_gaps(cases, include_setup=True)
 
     lines += ["", "## Пробелы", ""]
     lines += gaps or ["- Пробелов нет."]

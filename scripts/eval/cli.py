@@ -15,7 +15,7 @@ import sys
 from pathlib import Path
 from typing import Sequence
 
-from scripts.eval.coverage import build_coverage
+from scripts.eval.coverage import build_coverage, coverage_gaps
 from scripts.eval.dataset import DEFAULT_CASES_PATH, Case, load_cases, validate_cases
 from scripts.eval.index import main as index_main
 from scripts.eval.report import compare_markdown, render_markdown
@@ -90,6 +90,16 @@ def cmd_coverage(args: argparse.Namespace) -> int:
         _write_text(Path(args.out), markdown)
     if args.print:
         print(markdown)
+    if args.fail_on_gaps:
+        gaps = coverage_gaps(cases)
+        if gaps:
+            for gap in gaps:
+                print(gap, file=sys.stderr)
+            print(
+                f"error: {len(gaps)} coverage gap(s)",
+                file=sys.stderr,
+            )
+            return 3
     return 0
 
 
@@ -206,6 +216,11 @@ def build_parser() -> argparse.ArgumentParser:
     coverage.add_argument("--cases", type=Path, default=DEFAULT_CASES_PATH)
     coverage.add_argument("--out", default=None, help="write markdown to this path")
     coverage.add_argument("--print", action="store_true", help="print the markdown")
+    coverage.add_argument(
+        "--fail-on-gaps",
+        action="store_true",
+        help="exit 3 when any mode x chat_type slice has no cases",
+    )
     coverage.set_defaults(func=cmd_coverage)
 
     validate = sub.add_parser("validate", help="load and validate a JSONL dataset")

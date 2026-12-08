@@ -121,24 +121,39 @@ python -m scripts.eval.cli coverage --cases scripts/eval/cases_v5.jsonl \
   --out artifacts/eval/coverage.md
 ```
 
+Чтобы пустые срезы роняли проверку, добавьте `--fail-on-gaps`:
+
+```bash
+python -m scripts.eval.cli coverage --cases scripts/eval/cases_v5.jsonl \
+  --fail-on-gaps
+```
+
+Без флага команда только показывает отчёт и возвращает `0`. С флагом она
+печатает каждый пробел матрицы `mode × chat_type` в stderr и возвращает `3`,
+если хотя бы один срез пуст; полная матрица даёт `0`. Отсутствующий или битый
+датасет в обоих случаях возвращает `1`. Незадействованные ключи `setup`
+остаются в разделе «Пробелы» как информационные: они опциональны и гейт по
+ним не падает.
+
 Пример фрагмента:
 
 ```text
-Всего кейсов: 31; flaky: 5.
+Всего кейсов: 36; flaky: 5.
 
 ## По mode
 
 | mode | кейсов | доля |
 |---|---:|---:|
-| chat | 23 | 74.2% |
-| detail | 4 | 12.9% |
-| code | 2 | 6.5% |
-| prompt | 2 | 6.5% |
+| chat | 28 | 77.8% |
+| detail | 4 | 11.1% |
+| code | 2 | 5.6% |
+| prompt | 2 | 5.6% |
 
 ## Пробелы
 
 - нет кейсов: detail × supergroup
-- setup.lore_level: 0 кейсов
+- нет кейсов: code × supergroup
+- нет кейсов: prompt × supergroup
 ```
 
 ## Ограничения MVP

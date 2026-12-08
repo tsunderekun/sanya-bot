@@ -3,7 +3,7 @@ import tempfile
 from pathlib import Path
 
 from scripts.eval.cli import main
-from scripts.eval.coverage import build_coverage
+from scripts.eval.coverage import build_coverage, coverage_gaps
 from scripts.eval.dataset import Case
 
 
@@ -154,3 +154,76 @@ def test_cli_missing_dataset_returns_nonzero():
     with tempfile.TemporaryDirectory() as root:
         missing = Path(root) / "nope.jsonl"
         assert main(["coverage", "--cases", str(missing), "--print"]) != 0
+
+
+MODE_ORDER = ("chat", "detail", "code", "prompt")
+CHAT_TYPE_ORDER = ("private", "supergroup")
+
+
+def _complete_matrix_cases():
+    return [
+        _case(f"{mode}_{chat_type}", mode, chat_type)
+        for mode in MODE_ORDER
+        for chat_type in CHAT_TYPE_ORDER
+    ]
+
+
+def _incomplete_matrix_cases():
+    missing = {("detail", "supergroup"), ("prompt", "supergroup")}
+    return [
+        case
+        for case in _complete_matrix_cases()
+        if (case.mode, case.chat_type) not in missing
+    ]
+
+
+def _write_cases(path, cases):
+    path.write_text(
+        "\n".join(
+            json.dumps(
+                {
+                    "id": case.id,
+                    "mode": case.mode,
+                    "chat_type": case.chat_type,
+                    "messages": list(case.messages),
+                }
+            )
+            for case in cases
+        )
+        + "\n",
+        encoding="utf-8",
+    )
+
+
+def test_coverage_gaps_complete_matrix_is_empty():
+    cases = _complete_matrix_cases()
+
+    assert coverage_gaps(cases) == []
+    # Unused setup keys are optional: informational for the report, not a gate.
+    assert coverage_gaps(cases, include_setup=True)
+
+
+def test_coverage_gaps_reports_missing_combinations_in_fixed_order():
+    assert coverage_gaps(_incomplete_matrix_cases()) == [
+        "- нет кейсов: detail × supergroup",
+        "- нет кейсов: prompt × supergroup",
+    ]
+
+
+def test_cli_fail_on_gaps_gates_incomplete_matrix(capsys):
+    with tempfile.TemporaryDirectory() as root:
+        root_path = Path(root)
+        incomplete = root_path / "incomplete.jsonl"
+        complete = root_path / "complete.jsonl"
+        _write_cases(incomplete, _incomplete_matrix_cases())
+        _write_cases(complete, _complete_matrix_cases())
+
+        code = main(["coverage", "--cases", str(incomplete), "--fail-on-gaps"])
+        captured = capsys.readouterr()
+
+        assert code == 3
+        assert "- нет кейсов: detail × supergroup" in captured.err
+        assert "- нет кейсов: prompt × supergroup" in captured.err
+
+        assert main(["coverage", "--cases", str(complete), "--fail-on-gaps"]) == 0
+        assert main(["coverage", "--cases", str(incomplete)]) == 0
