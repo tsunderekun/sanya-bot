@@ -108,6 +108,39 @@ python -m scripts.eval.cli index --dir artifacts/eval --out artifacts/eval/INDEX
 `dataset_sha256`, сиды, `quality`, `stable_quality`, `flaky` (упало/всего) и
 `total`. По умолчанию результат — `<dir>/INDEX.md`.
 
+## Покрытие
+
+`coverage` показывает, какие срезы датасета вообще не проверяются: раскладку
+по `mode` и `chat_type`, матрицу `mode × chat_type`, использование ключей
+`setup` и список пробелов. Нулевые комбинации остаются в таблицах, чтобы
+дырки были видны, а не исчезали из отчёта.
+
+```bash
+python -m scripts.eval.cli coverage --print
+python -m scripts.eval.cli coverage --cases scripts/eval/cases_v4.jsonl \
+  --out artifacts/eval/coverage.md
+```
+
+Пример фрагмента:
+
+```text
+Всего кейсов: 31; flaky: 5.
+
+## По mode
+
+| mode | кейсов | доля |
+|---|---:|---:|
+| chat | 23 | 74.2% |
+| detail | 4 | 12.9% |
+| code | 2 | 6.5% |
+| prompt | 2 | 6.5% |
+
+## Пробелы
+
+- нет кейсов: detail × supergroup
+- setup.lore_level: 0 кейсов
+```
+
 ## Ограничения MVP
 
 - Кейсы идут последовательно: `random.seed` глобальный, параллелить нельзя.
