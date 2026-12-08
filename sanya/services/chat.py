@@ -1312,6 +1312,7 @@ class _DirectiveContext:
     force_search_query: Optional[str]
     rofl: bool
     evidence_directive: str
+    lexicon_directive: str
 
 
 def _build_directives(ctx: _DirectiveContext) -> tuple[str, bool, bool]:
@@ -1342,6 +1343,7 @@ def _build_directives(ctx: _DirectiveContext) -> tuple[str, bool, bool]:
     force_search_query = ctx.force_search_query
     rofl = ctx.rofl
     evidence_directive = ctx.evidence_directive
+    lexicon_directive = ctx.lexicon_directive
 
     directives = []
     if chat_id < 0:
@@ -1504,6 +1506,8 @@ def _build_directives(ctx: _DirectiveContext) -> tuple[str, bool, bool]:
             "Ответь коротко и прямо, без подколов, даже если вопрос повторили. "
             "Если нужной реплики нет, скажи, что не видишь её в этом диалоге. Не угадывай."
         )
+    if lexicon_directive:
+        directives.append(lexicon_directive)
     if evidence_directive:
         directives.append(evidence_directive)
     code_only = mode is Mode.CODE and bool(_CODE_ONLY.search(query_text))
@@ -1610,6 +1614,7 @@ class _CollectedNotes:
     rofl: bool
     search_query: str
     can_search: bool
+    dictionary_question: bool
     plan: _EvidencePlan
 
 
@@ -1787,6 +1792,8 @@ async def _collect_notes(ctx: _ReplyContext) -> _CollectedNotes | None:
     rofl = ctx.rofl
 
     notes, lore_question = ([], False)
+    dictionary_question = bool(DICTIONARY_REQUEST.search(query_text))
+    cs_question = bool(re.search(r"(?i)\bкс\b|\bcs\b|контр\w*|катк\w*", query_text))
     if not force_gpu_query:
         notes, lore_question = await dialogue_notes(
             db,
@@ -1817,6 +1824,12 @@ async def _collect_notes(ctx: _ReplyContext) -> _CollectedNotes | None:
         notes.insert(0, "На прикрепленной картинке/скриншоте: " + image_desc[:700])
     if ocr_text:
         notes.insert(0, "Текст на скриншоте/фото: " + ocr_text)
+    if dictionary_question and cs_question:
+        notes.append(
+            "Фразы Сани в кс (перечисли дословно): упор в мышку; упор в хуй; "
+            "ДЛЛки подрубил; в хуй стрельнул; в хуй перезарядился; "
+            "меня ебут или сосал; заебалос."
+        )
     if lore_question:
         rofl = False
         if not notes:
@@ -1827,7 +1840,6 @@ async def _collect_notes(ctx: _ReplyContext) -> _CollectedNotes | None:
         mode = Mode.DETAIL
         search_query = ""
         can_search = False
-    dictionary_question = bool(DICTIONARY_REQUEST.search(query_text))
     if (style.lore or lore_requested or dictionary_question) and (
         custom_words := select_words(
             word_rows,
@@ -1861,6 +1873,7 @@ async def _collect_notes(ctx: _ReplyContext) -> _CollectedNotes | None:
         rofl=rofl,
         search_query=search_query,
         can_search=can_search,
+        dictionary_question=dictionary_question,
         plan=plan,
     )
 
@@ -1933,6 +1946,13 @@ async def _prepare_dialog(
             force_search_query=force_search_query,
             rofl=rofl,
             evidence_directive=collected.plan.directive,
+            lexicon_directive=(
+                "Пользователь спрашивает про твои фразы или словарь. Перечисли 3–6 "
+                "конкретных фраз дословно из заметок; не пересказывай и не заменяй "
+                "общими словами."
+                if collected.dictionary_question
+                else ""
+            ),
         )
     )
 

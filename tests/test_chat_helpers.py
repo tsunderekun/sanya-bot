@@ -56,6 +56,7 @@ def _directive_context(**overrides):
         force_search_query=None,
         rofl=False,
         evidence_directive="",
+        lexicon_directive="",
     )
     values.update(overrides)
     return _DirectiveContext(**values)
