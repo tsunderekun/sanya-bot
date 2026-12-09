@@ -16,8 +16,9 @@ from sanya.services.chat import process_chat_message
 
 class KentBlockTests(unittest.IsolatedAsyncioTestCase):
     def message(self, user_id, text, *, chat_id=-10042, parent=None):
+        self._next_message_id = getattr(self, "_next_message_id", 0) + 1
         return Message(
-            message_id=2 if parent else 1,
+            message_id=self._next_message_id,
             date=datetime.now(timezone.utc),
             chat=Chat(id=chat_id, type="supergroup"),
             from_user=User(id=user_id, is_bot=False, first_name="Test"),

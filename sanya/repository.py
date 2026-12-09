@@ -1420,6 +1420,39 @@ class Repository:
             logging.exception("Ошибка очистки истории в SQLite")
             return None
 
+    def is_message_processed(self, chat_id: int, message_id: int) -> bool:
+        return (
+            self.connection.execute(
+                "SELECT 1 FROM processed_messages WHERE chat_id = ? AND message_id = ?",
+                (chat_id, message_id),
+            ).fetchone()
+            is not None
+        )
+
+    def mark_message_processed(self, chat_id: int, message_id: int) -> None:
+        with self.connection as conn:
+            conn.execute(
+                "INSERT INTO processed_messages (chat_id, message_id) VALUES (?, ?) "
+                "ON CONFLICT(chat_id, message_id) DO NOTHING",
+                (chat_id, message_id),
+            )
+
+    def unmark_message_processed(self, chat_id: int, message_id: int) -> None:
+        with self.connection as conn:
+            conn.execute(
+                "DELETE FROM processed_messages WHERE chat_id = ? AND message_id = ?",
+                (chat_id, message_id),
+            )
+
+    def prune_processed_messages(self, older_than_days: int = 7) -> int:
+        cutoff = f"-{max(0, int(older_than_days))} days"
+        with self.connection as conn:
+            return conn.execute(
+                "DELETE FROM processed_messages "
+                "WHERE processed_at < datetime('now', ?)",
+                (cutoff,),
+            ).rowcount
+
     def prune_old_messages(self, chat_id: int, keep_last: int = 250):
         try:
             with self.connection as conn:

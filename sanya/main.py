@@ -25,6 +25,7 @@ from .config import (
     MODEL_OVERRIDE_PATH,
     OPENAI_BASE_URL,
     PIPER_MODEL_PATH,
+    PROCESSED_MESSAGES_TTL_DAYS,
     SEARCH_ENGINE,
     SEARXNG_URL,
     TELEGRAM_PROXY,
@@ -35,6 +36,7 @@ from .handlers import (
     chat,
     hardware,
     help_pages,
+    idempotency,
     kent_block,
     media,
     memes,
@@ -45,6 +47,7 @@ from .handlers import (
     stickers,
 )
 from .llm import Ollama
+from .repository import Repository
 from .services.chat import process_chat_message
 from .services.image_generation import FluxClient, ImageGeneration
 from .services.queue import RequestQueue
@@ -55,6 +58,7 @@ from .services.voice import PiperVoiceReplies
 
 def build_dispatcher() -> Dispatcher:
     dp = Dispatcher()
+    dp.message.outer_middleware(idempotency.IdempotencyMiddleware())
     dp.message.outer_middleware(kent_block.KentBlockMiddleware())
     dp.callback_query.outer_middleware(kent_block.KentBlockMiddleware())
     dp.include_routers(
@@ -110,6 +114,9 @@ async def main():
         httpx.AsyncClient(trust_env=False) as client,
     ):
         await register_commands(bot)
+        await db.run(
+            Repository.prune_processed_messages, PROCESSED_MESSAGES_TTL_DAYS
+        )
         llm = Ollama(client)
         try:
             override = MODEL_OVERRIDE_PATH.read_text(encoding="utf-8").strip()

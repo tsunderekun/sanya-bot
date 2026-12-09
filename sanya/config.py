@@ -44,6 +44,8 @@ MAX_HISTORY = max(1, min(250, int(os.getenv("MAX_HISTORY_LENGTH", "100"))))
 # Пауза в часах, после которой начинается новый диалог. 0 отключает границу.
 SESSION_IDLE_HOURS = float(os.getenv("SESSION_IDLE_HOURS", "6"))
 MAX_CONTEXT_CHARS = max(1, min(14000, int(os.getenv("MAX_CONTEXT_CHARS", "14000"))))
+# Сколько дней хранить отметки об обработанных Telegram-сообщениях.
+PROCESSED_MESSAGES_TTL_DAYS = int(os.getenv("PROCESSED_MESSAGES_TTL_DAYS", "7"))
 MAX_QUEUE_SIZE = int(os.getenv("MAX_QUEUE_SIZE", "20"))
 USER_COOLDOWN_SECONDS = float(os.getenv("USER_COOLDOWN_SECONDS", "5.0"))
 MAX_PROACTIVE_PER_HOUR = int(os.getenv("MAX_PROACTIVE_PER_HOUR", "0"))
