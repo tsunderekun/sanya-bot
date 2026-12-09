@@ -15,6 +15,14 @@ from sanya.repository import Repository
 from sanya.services.chat import process_chat_message
 
 
+def _set_created_at(repo, chat_id, message_id, created_at):
+    with repo.connection as conn:
+        conn.execute(
+            "UPDATE messages SET created_at = ? WHERE chat_id = ? AND message_id = ?",
+            (created_at, chat_id, message_id),
+        )
+
+
 class DialogueContextTests(unittest.IsolatedAsyncioTestCase):
     async def asyncSetUp(self):
         temp = self.enterContext(tempfile.TemporaryDirectory())
@@ -224,6 +232,65 @@ class DialogueContextTests(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(await texts(44, reply_to_id=7), [])
         await self.db.run(Repository.clear_history, -100)
         self.assertEqual(await texts(43), [])
+
+    async def test_idle_gap_drops_old_session_from_root_timeline(self):
+        await self.user_turn(-100, 1, 42, "Старый вопрос")
+        await self.answer(-100, [2], 1, "Старый ответ")
+        await self.user_turn(-100, 3, 42, "Новый вопрос")
+        await self.answer(-100, [4], 3, "Новый ответ")
+        for mid in (1, 2):
+            await self.db.run(_set_created_at, -100, mid, "2026-01-01 10:00:00")
+        for mid in (3, 4):
+            await self.db.run(_set_created_at, -100, mid, "2026-01-01 17:00:00")
+        with patch("sanya.repository.SESSION_IDLE_HOURS", 6):
+            rows = await self.db.run(Repository.get_dialogue_rows, -100, 42, 5)
+        self.assertEqual(
+            [row["content"] for row in rows], ["Новый вопрос", "Новый ответ"]
+        )
+
+    async def test_short_gap_keeps_the_whole_dialogue(self):
+        await self.user_turn(-100, 1, 42, "Первый вопрос")
+        await self.answer(-100, [2], 1, "Первый ответ")
+        await self.user_turn(-100, 3, 42, "Второй вопрос")
+        await self.answer(-100, [4], 3, "Второй ответ")
+        for mid in (1, 2):
+            await self.db.run(_set_created_at, -100, mid, "2026-01-01 16:00:00")
+        for mid in (3, 4):
+            await self.db.run(_set_created_at, -100, mid, "2026-01-01 17:00:00")
+        with patch("sanya.repository.SESSION_IDLE_HOURS", 6):
+            rows = await self.db.run(Repository.get_dialogue_rows, -100, 42, 5)
+        self.assertEqual(
+            [row["content"] for row in rows],
+            ["Первый вопрос", "Первый ответ", "Второй вопрос", "Второй ответ"],
+        )
+
+    async def test_zero_idle_hours_disables_the_boundary(self):
+        await self.user_turn(-100, 1, 42, "Старый вопрос")
+        await self.answer(-100, [2], 1, "Старый ответ")
+        await self.user_turn(-100, 3, 42, "Новый вопрос")
+        await self.db.run(_set_created_at, -100, 1, "2026-01-01 10:00:00")
+        await self.db.run(_set_created_at, -100, 2, "2026-01-01 10:00:00")
+        await self.db.run(_set_created_at, -100, 3, "2026-01-01 17:00:00")
+        rows = await self.db.run(
+            Repository.get_dialogue_rows, -100, 42, 4, idle_hours=0
+        )
+        self.assertEqual(
+            [row["content"] for row in rows],
+            ["Старый вопрос", "Старый ответ", "Новый вопрос"],
+        )
+
+    async def test_idle_boundary_does_not_cut_explicit_reply_chain(self):
+        await self.user_turn(-100, 1, 42, "Давний вопрос")
+        await self.answer(-100, [2], 1, "Давний ответ")
+        await self.db.run(_set_created_at, -100, 1, "2026-01-01 10:00:00")
+        await self.db.run(_set_created_at, -100, 2, "2026-01-01 17:00:00")
+        with patch("sanya.repository.SESSION_IDLE_HOURS", 6):
+            rows = await self.db.run(
+                Repository.get_dialogue_rows, -100, 42, 3, reply_to_id=2
+            )
+        self.assertEqual(
+            [row["content"] for row in rows], ["Давний вопрос", "Давний ответ"]
+        )
 
     async def test_compaction_keeps_recent_text_and_uses_only_bounded_history(self):
         def turn(text):

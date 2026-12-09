@@ -2,10 +2,16 @@ import logging
 import random
 import re
 import sqlite3
+from datetime import datetime
 from enum import Enum
 from typing import Dict, List, Optional, Tuple
 
-from .config import MAX_CONTEXT_CHARS, MAX_HISTORY, TOP_STICKERS_CHANCE
+from .config import (
+    MAX_CONTEXT_CHARS,
+    MAX_HISTORY,
+    SESSION_IDLE_HOURS,
+    TOP_STICKERS_CHANCE,
+)
 from .lore import DEFAULT_STICKER_PACKS, INITIAL_KENTS_PROFILES
 from .observations import SELF_FACT_PREFIX, self_fact_prefix
 from .reply_style import DEFAULT_LEVEL, ChatReplySettings, ReplyStyle
@@ -19,6 +25,13 @@ from .vocabulary import BUILTIN_INDEX, valid_meaning, valid_word, word_key
 
 class AmbiguousUsername(ValueError):
     pass
+
+
+def _parse_created_at(row: sqlite3.Row) -> datetime | None:
+    try:
+        return datetime.fromisoformat(row["created_at"])
+    except (TypeError, ValueError):
+        return None
 
 
 class ImageQuota(Enum):
@@ -1233,8 +1246,14 @@ class Repository:
         *,
         reply_to_id: int | None = None,
         limit: int = MAX_HISTORY,
+        idle_hours: float | None = None,
     ) -> list[sqlite3.Row]:
-        """Read one personal timeline or walk explicit Telegram reply links, never both."""
+        """Read one personal timeline or walk explicit Telegram reply links, never both.
+
+        Root timeline reads stop at the newest pause longer than ``idle_hours`` so an
+        old dialogue does not leak into a new session. Explicit reply chains are an
+        intentional reference and are never cut by the idle boundary.
+        """
         if reply_to_id is not None:
             branch = []
             cursor = before
@@ -1284,7 +1303,28 @@ class Repository:
             ).fetchone()
             if answer:
                 rows.append(answer)
-        return sorted(rows, key=lambda row: (row["message_id"], row["id"]))[-limit:]
+        rows = sorted(rows, key=lambda row: (row["message_id"], row["id"]))[-limit:]
+        idle_hours = SESSION_IDLE_HOURS if idle_hours is None else idle_hours
+        if idle_hours <= 0 or len(rows) < 2:
+            return rows
+        # Walk from the newest row back and drop the whole older session at the
+        # first pause longer than the boundary. An unparseable timestamp is kept
+        # as-is and does not reset the comparison anchor.
+        kept = [rows[-1]]
+        newer_at = _parse_created_at(rows[-1])
+        for row in reversed(rows[:-1]):
+            created_at = _parse_created_at(row)
+            if newer_at is not None and created_at is not None:
+                try:
+                    gap = (newer_at - created_at).total_seconds()
+                except TypeError:
+                    gap = 0.0
+                if gap > idle_hours * 3600:
+                    break
+            kept.append(row)
+            if created_at is not None:
+                newer_at = created_at
+        return kept[::-1]
 
     def get_user_recent_messages(
         self, chat_id: int, user_id: int, limit: int = 5
