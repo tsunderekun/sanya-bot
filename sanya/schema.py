@@ -182,6 +182,21 @@ def initialize(conn):
         "ON messages(chat_id, reply_to_id) WHERE role = 'assistant';"
     )
 
+    # Отметки об уже обработанных Telegram-сообщениях. Защищают от повторной
+    # обработки апдейта, доставленного ещё раз после перезапуска бота.
+    conn.execute("""
+        CREATE TABLE IF NOT EXISTS processed_messages (
+            chat_id INTEGER NOT NULL,
+            message_id INTEGER NOT NULL,
+            processed_at TEXT NOT NULL DEFAULT CURRENT_TIMESTAMP,
+            PRIMARY KEY (chat_id, message_id)
+        )
+    """)
+    conn.execute(
+        "CREATE INDEX IF NOT EXISTS idx_processed_messages_at "
+        "ON processed_messages(processed_at)"
+    )
+
     # Таблица профилей пользователей и персональной памяти
     conn.execute("""
         CREATE TABLE IF NOT EXISTS user_profiles (
