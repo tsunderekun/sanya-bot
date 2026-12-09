@@ -228,6 +228,7 @@ class EvalLLM:
         complete: bool = False,
         system_prompt: str = SYSTEM_PROMPT,
         short_answer: bool = False,
+        response_schema: dict | None = None,
     ) -> str:
         try:
             context = fit_prompt(
@@ -244,18 +245,21 @@ class EvalLLM:
 
         async with self._lock:
             for think in thinking:
+                payload = {
+                    "model": self.model,
+                    "messages": context,
+                    "stream": False,
+                    "think": think,
+                    "options": self._options(
+                        think=think,
+                        num_predict=on if think else off,
+                        temperature=temperature,
+                    ),
+                }
+                if response_schema is not None:
+                    payload["format"] = response_schema
                 content, reason = await self._post(
-                    {
-                        "model": self.model,
-                        "messages": context,
-                        "stream": False,
-                        "think": think,
-                        "options": self._options(
-                            think=think,
-                            num_predict=on if think else off,
-                            temperature=temperature,
-                        ),
-                    },
+                    payload,
                     timeout=self.timeout,
                 )
                 if content:
