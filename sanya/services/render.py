@@ -1,5 +1,7 @@
 import html
+import json
 import re
+from dataclasses import dataclass
 from textwrap import wrap
 
 from ..intent import Mode
@@ -46,6 +48,60 @@ SELF_HUMILIATION_CHECK = re.compile(
     re.I,
 )
 CHAT_FALLBACK = "Чёт ответ не собрался"
+# Схема структурированного ответа для Ollama ``format``.
+TYPED_OUTPUT_SCHEMA = {
+    "type": "object",
+    "properties": {
+        "text": {"type": "string"},
+        "sticker": {"type": "string"},
+        "reaction": {"type": "string"},
+        "end": {"type": "boolean"},
+    },
+    "required": ["text", "sticker", "reaction", "end"],
+}
+
+
+@dataclass(slots=True)
+class TypedOutput:
+    """A validated typed chat reply: text plus optional sticker and reaction."""
+
+    text: str
+    sticker: str | None
+    reaction: str | None
+
+
+def parse_typed_output(raw: str) -> TypedOutput | None:
+    """Parse a typed reply, or return ``None`` so the caller can fall back.
+
+    The fallback covers invalid JSON, missing keys and wrong value types; the
+    regular tag parser then handles the raw model output exactly as before.
+    """
+    try:
+        data = json.loads(raw)
+    except (TypeError, ValueError):
+        return None
+    if not isinstance(data, dict) or any(
+        key not in data for key in ("text", "sticker", "reaction", "end")
+    ):
+        return None
+    text, sticker, reaction, end = (
+        data["text"],
+        data["sticker"],
+        data["reaction"],
+        data["end"],
+    )
+    if (
+        not isinstance(text, str)
+        or not isinstance(sticker, str)
+        or not isinstance(reaction, str)
+        or not isinstance(end, bool)
+    ):
+        return None
+    return TypedOutput(
+        text=text.strip(),
+        sticker=sticker.strip() or None,
+        reaction=reaction.strip() or None,
+    )
 CHAT_FAILURE_REPLIES = (
     "Ща\nСру\nЗапор",
     "Ща\nПодниму\nАнтон",

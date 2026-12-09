@@ -13,6 +13,8 @@ SLOIPER_DIR = Path(
 )
 SLOIPER_CHANCE = max(0.0, min(1.0, float(os.getenv("SLOIPER_CHANCE", "0.2"))))
 CHAT_STICKER_CHANCE = max(0.0, min(1.0, float(os.getenv("CHAT_STICKER_CHANCE", "0.2"))))
+# Структурированный вывод чата (JSON: text/sticker/reaction/end) через Ollama format.
+TYPED_OUTPUT = os.getenv("TYPED_OUTPUT", "0").lower() in ("1", "true", "yes")
 MEME_DONOR_CHANNEL_IDS = {
     int(item)
     for raw in os.getenv("MEME_DONOR_CHANNEL_IDS", "").split(",")
