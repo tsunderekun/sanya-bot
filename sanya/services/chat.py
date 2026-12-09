@@ -2408,6 +2408,14 @@ async def _generate_with_retries(
         if typed_mode:
             typed_reply = parse_typed_output(raw)
             if typed_reply is not None:
+                # The model may still leak the old text tags into ``text``.
+                # Sanitize it and lift a tag sticker into the typed field.
+                clean_text, tag_sticker, tag_has_sticker = clean_response(
+                    typed_reply.text, mode, code_only=code_only
+                )
+                typed_reply.text = clean_text
+                if typed_reply.sticker is None and tag_has_sticker:
+                    typed_reply.sticker = tag_sticker
                 return (
                     typed_reply.text,
                     typed_reply.sticker,

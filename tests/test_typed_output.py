@@ -160,6 +160,16 @@ class TypedChatDeliveryTests(unittest.IsolatedAsyncioTestCase):
         reaction = message.react.await_args.args[0][0]
         self.assertEqual(reaction.emoji, "🔥")
 
+    async def test_typed_text_tag_sticker_is_lifted(self):
+        _, _, _, send_sticker, automatic, send_burst = await self._run(
+            _typed("Норм всё [стикер: 🤔]", "", "")
+        )
+
+        self.assertEqual(send_burst.await_args.args[3], "Норм всё")
+        send_sticker.assert_awaited_once()
+        self.assertEqual(send_sticker.await_args.kwargs["emoji"], "🤔")
+        automatic.assert_not_called()
+
     async def test_typed_empty_text_sends_only_actions(self):
         message, bot, _, send_sticker, automatic, send_burst = await self._run(
             _typed("", "😁", ""), patch_burst=False
