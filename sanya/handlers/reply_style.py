@@ -2,7 +2,12 @@ from aiogram import types
 from aiogram.enums import ChatType
 from aiogram.exceptions import TelegramAPIError, TelegramBadRequest
 
-from ..config import MODEL_SWITCH_ALLOWED_IDS, PIPER_MODEL_PATH
+from ..config import (
+    MODEL_SWITCH_ALLOWED_IDS,
+    PIPER_MODEL_PATH,
+    set_typed_output,
+    typed_output_enabled,
+)
 from ..database import Database
 from ..reply_style import LORE_LABELS, STICKER_LABELS, TONE_LABELS
 from ..repository import Repository
@@ -19,7 +24,7 @@ MODE_ARGS = {label: mode for mode, label in MODE_LABELS.items()} | {
 SETTINGS_PREFIX = "settings:"
 OWNED_CLOSE_PREFIX = SETTINGS_PREFIX + "close:"
 LEVELS = {"tone": ("/тон", TONE_LABELS), "lore": ("/лор", LORE_LABELS)}
-VIEWS = {"all", "mode", "sticker", "triggers", "voice", "draw", *LEVELS}
+VIEWS = {"all", "mode", "sticker", "triggers", "voice", "draw", "typed", *LEVELS}
 VOICE_PRESETS = (0, 10, 25, 50, 75, 100)
 TRIGGER_HEADING = "Фразы обращения к боту"
 
@@ -77,6 +82,17 @@ async def settings_view(db: Database, chat_id: int, view: str, *, page: int = 0)
                 ],
                 [button("Автостикеры", "view:sticker"), button("Словарь", "dict")],
                 [button("Голосовые", "view:voice"), button("Генерация картинок", "view:draw")],
+                *(
+                    [[
+                        button(
+                            "Типед-выход: "
+                            + ("вкл" if typed_output_enabled() else "выкл"),
+                            "view:typed",
+                        )
+                    ]]
+                    if chat_id in MODEL_SWITCH_ALLOWED_IDS
+                    else []
+                ),
                 *(
                     [[button("Фразы обращения", "view:triggers")]]
                     if chat_id < 0
@@ -156,6 +172,26 @@ async def settings_view(db: Database, chat_id: int, view: str, *, page: int = 0)
                 navigation.append(button("Далее →", f"draw:page:{page + 1}"))
             if navigation:
                 rows.append(navigation)
+    if view == "typed":
+        enabled = typed_output_enabled()
+        text.append(
+            "Типед-выход: " + ("включён" if enabled else "выключен")
+        )
+        text.append(
+            "Модель возвращает JSON с полями text, sticker, reaction, end. "
+            "Стикер и реакция доставляются отдельно; при невалидном JSON работает "
+            "старый текстовый парсер."
+        )
+        text.append(
+            "Стабильно работает на sanya-llmfan46-heretic:q4. "
+            "heretic и huihui JSON-схему не держат — останется текстовый fallback."
+        )
+        rows.append(
+            [
+                button(("✓ " if enabled else "") + "Включить", "typed:on"),
+                button(("✓ " if not enabled else "") + "Выключить", "typed:off"),
+            ]
+        )
     if view == "triggers":
         phrases = await db.run(Repository.get_chat_trigger_phrases, chat_id)
         text.append(
@@ -301,6 +337,19 @@ async def update_settings(query: types.CallbackQuery, db: Database, llm=None):
             return
         await query.answer("Сохранено")
         await edit_panel(msg, *await settings_view(db, msg.chat.id, "triggers"))
+        return
+    if data in ("typed:on", "typed:off"):
+        if (
+            query.from_user.id not in MODEL_SWITCH_ALLOWED_IDS
+            or msg.chat.type != ChatType.PRIVATE
+        ):
+            await query.answer("Типед-выход переключает только владелец в личке.", show_alert=True)
+            return
+        if not set_typed_output(data == "typed:on"):
+            await query.answer("Не смог сохранить переключатель.", show_alert=True)
+            return
+        await query.answer("Сохранено")
+        await edit_panel(msg, *await settings_view(db, msg.chat.id, "typed"))
         return
     parts = data.split(":")
     if len(parts) != 3 or parts[0] not in VIEWS:

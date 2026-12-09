@@ -17,7 +17,7 @@ from ..config import (
     CHAT_STICKER_CHANCE,
     ENABLE_WEB_SEARCH,
     ORIGINAL_SANYA_ID,
-    TYPED_OUTPUT,
+    typed_output_enabled,
 )
 from ..conversation_cues import (
     DEADPAN_PUNCHLINE,
@@ -2385,7 +2385,7 @@ async def _generate_with_retries(
             thread="" if lore_question or force_gpu_query or force_search_query else thread,
         )
         generation_started = monotonic()
-        typed_mode = TYPED_OUTPUT and mode is Mode.CHAT
+        typed_mode = typed_output_enabled() and mode is Mode.CHAT
         instructions = system_prompt + (
             "\n\n" + correction if correction else ""
         )

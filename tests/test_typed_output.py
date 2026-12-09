@@ -137,7 +137,7 @@ class TypedChatDeliveryTests(unittest.IsolatedAsyncioTestCase):
         )
         async with Database(path) as db:
             with (
-                patch("sanya.services.chat.TYPED_OUTPUT", typed),
+                patch("sanya.services.chat.typed_output_enabled", return_value=typed),
                 patch("sanya.services.chat.keep_typing", AsyncMock()),
                 patch("sanya.services.chat.send_burst_messages", send_burst),
                 patch("sanya.services.chat.send_sanya_sticker", send_sticker),

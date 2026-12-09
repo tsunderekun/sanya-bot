@@ -15,6 +15,34 @@ SLOIPER_CHANCE = max(0.0, min(1.0, float(os.getenv("SLOIPER_CHANCE", "0.2"))))
 CHAT_STICKER_CHANCE = max(0.0, min(1.0, float(os.getenv("CHAT_STICKER_CHANCE", "0.2"))))
 # Структурированный вывод чата (JSON: text/sticker/reaction/end) через Ollama format.
 TYPED_OUTPUT = os.getenv("TYPED_OUTPUT", "0").lower() in ("1", "true", "yes")
+TYPED_OUTPUT_PATH = Path(
+    os.getenv(
+        "TYPED_OUTPUT_PATH",
+        str(Path.home() / ".local" / "state" / "sanya-bot" / "typed_output"),
+    )
+)
+
+
+def typed_output_enabled() -> bool:
+    """Runtime switch: file override, otherwise the TYPED_OUTPUT default."""
+    try:
+        value = TYPED_OUTPUT_PATH.read_text(encoding="utf-8").strip().lower()
+    except OSError:
+        return TYPED_OUTPUT
+    if value in ("1", "true", "on", "вкл", "да"):
+        return True
+    if value in ("0", "false", "off", "выкл", "нет"):
+        return False
+    return TYPED_OUTPUT
+
+
+def set_typed_output(enabled: bool) -> bool:
+    try:
+        TYPED_OUTPUT_PATH.parent.mkdir(parents=True, exist_ok=True)
+        TYPED_OUTPUT_PATH.write_text("1" if enabled else "0", encoding="utf-8")
+        return True
+    except OSError:
+        return False
 MEME_DONOR_CHANNEL_IDS = {
     int(item)
     for raw in os.getenv("MEME_DONOR_CHANNEL_IDS", "").split(",")
