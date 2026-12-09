@@ -123,6 +123,7 @@ class Ollama:
         complete: bool = False,
         system_prompt: str = SYSTEM_PROMPT,
         short_answer: bool = False,
+        response_schema: dict | None = None,
     ) -> str:
         try:
             context = fit_prompt({"role": "system", "content": system_prompt}, messages)
@@ -157,6 +158,7 @@ class Ollama:
                             "stream": False,
                             "think": think,
                             "keep_alive": OLLAMA_KEEP_ALIVE,
+                            **({"format": response_schema} if response_schema is not None else {}),
                             "options": {
                                 "num_ctx": 16384,
                                 "num_predict": on if think else off,

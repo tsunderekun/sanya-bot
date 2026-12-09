@@ -13,7 +13,12 @@ from aiogram import Bot, types
 from aiogram.enums import ChatType
 from aiogram.types import BufferedInputFile
 
-from ..config import CHAT_STICKER_CHANCE, ENABLE_WEB_SEARCH, ORIGINAL_SANYA_ID
+from ..config import (
+    CHAT_STICKER_CHANCE,
+    ENABLE_WEB_SEARCH,
+    ORIGINAL_SANYA_ID,
+    TYPED_OUTPUT,
+)
 from ..conversation_cues import (
     DEADPAN_PUNCHLINE,
     DOUBLE_ENTENDRE,
@@ -85,9 +90,12 @@ from .render import (
     CHAT_FAILURE_REPLIES,
     CHAT_FALLBACK,
     SELF_HUMILIATION_CHECK,
+    TYPED_OUTPUT_SCHEMA,
     Mode,
+    TypedOutput,
     clean_response,
     english_prompt_sections,
+    parse_typed_output,
     prompt_sections,
     valid_output,
 )
@@ -201,6 +209,18 @@ def drop_unrequested_advice(text: str) -> str:
         if not (len(line.strip()) > 120 and _ADVICE_MARKERS.search(line))
     ]
     return "\n".join(kept).strip() or text
+
+
+TYPED_OUTPUT_DIRECTIVE = (
+    "Формат ответа: верни только один JSON-объект, без текста до и после и без ```.\n"
+    '{"text": "реплика", "sticker": "", "reaction": "", "end": true}\n'
+    "text — сама реплика в чат. sticker — один эмодзи для стикера или пустая строка. "
+    "reaction — один эмодзи реакции или пустая строка. end — всегда true. "
+    "Можешь по своей инициативе добавить стикер и/или реакцию, если это уместно. "
+    "Не дублируй одно и то же действие в разных полях. "
+    "Если действие не нужно, оставь поле пустым. "
+    "Никакой прозы, пояснений, Markdown и служебных меток вне JSON."
+)
 
 
 _DEFINITION_PROMPT = (
@@ -751,6 +771,8 @@ async def process_chat_message(
         lore_question,
         search_context,
         source_urls,
+        reaction,
+        explicit_sticker,
     ) = rendered
 
     if not safe and await safe_mode(db, chat_id):
@@ -797,7 +819,26 @@ async def process_chat_message(
                     bot_user.id, "",
                 )
     sent = delivered if detailed else await send_answer(result, sent_ids=voice_ids)
-    if not safe and sent and mode is Mode.CHAT and not suppress_auto_sticker and not voice_ids:
+    if explicit_sticker and not safe and not suppress_auto_sticker and emoji:
+        # The model chose this sticker itself: deliver it at most once, even
+        # when the random auto-sticker chance is zero.
+        await send_sanya_sticker(bot, chat_id, emoji=emoji, db=db)
+    if reaction and not safe:
+        try:
+            await asyncio.wait_for(
+                message.react([types.ReactionTypeEmoji(emoji=reaction)]),
+                timeout=1.5,
+            )
+        except Exception:
+            logging.debug("Telegram reaction unavailable: %s", reaction)
+    if (
+        not safe
+        and sent
+        and mode is Mode.CHAT
+        and not suppress_auto_sticker
+        and not explicit_sticker
+        and not voice_ids
+    ):
         sticker_settings = (
             settings
             if plain_chat
@@ -1640,12 +1681,14 @@ class _GeneratedReply:
     sticker: bool
     suppress_auto_sticker: bool
     search_context: str
+    reaction: str | None = None
+    explicit_sticker: bool = False
 
 
 async def _render_chat_reply(
     ctx: _ReplyContext,
 ) -> tuple[
-    str, str | None, bool, bool, bool, Mode, bool, bool, str, tuple
+    str, str | None, bool, bool, bool, Mode, bool, bool, str, tuple, str | None, bool
 ] | None:
     """Generate, validate and retry the reply.
 
@@ -1669,6 +1712,8 @@ async def _render_chat_reply(
         collected.lore_question,
         reply.search_context,
         dialog.source_urls,
+        reply.reaction,
+        reply.explicit_sticker,
     )
 
 
@@ -2166,6 +2211,7 @@ def _finalize_reply(
     style: ReplyStyle,
     force_gpu_query: Optional[str],
     valid_result: Callable[[str], bool],
+    allow_empty: bool = False,
 ) -> tuple[str, bool, bool]:
     """Apply the post-generation guards and fallbacks.
 
@@ -2192,7 +2238,7 @@ def _finalize_reply(
         )
     if mode is Mode.CHAT and not rofl and not safe and unrequested_advice(result, query_text):
         result = drop_unrequested_advice(result)
-    if not valid_result(result):
+    if not valid_result(result) and not (allow_empty and not result.strip()):
         logging.warning("Reply render fallback mode=%s rofl=%s", mode.name, rofl)
         sticker = False
         suppress_auto_sticker = True
@@ -2318,9 +2364,20 @@ async def _generate_with_retries(
     fresh_topic = dialog.fresh_topic
     search_context = dialog.search_context
 
+    typed_reply: TypedOutput | None = None
+
+    def typed_action_only(text: str) -> bool:
+        """True for a valid typed reply that only carries a sticker/reaction."""
+        return bool(
+            typed_reply is not None
+            and not text.strip()
+            and (typed_reply.sticker or typed_reply.reaction)
+        )
+
     async def generate(
         search: str = "", correction: str = "", *, use_history: bool = True
     ):
+        nonlocal typed_reply
         turn = build_turn(
             current,
             notes=[] if force_gpu_query else notes,
@@ -2328,20 +2385,36 @@ async def _generate_with_retries(
             thread="" if lore_question or force_gpu_query or force_search_query else thread,
         )
         generation_started = monotonic()
+        typed_mode = TYPED_OUTPUT and mode is Mode.CHAT
+        instructions = system_prompt + (
+            "\n\n" + correction if correction else ""
+        )
+        if typed_mode:
+            instructions += "\n\n" + TYPED_OUTPUT_DIRECTIVE
         raw = await llm.generate(
             [turn] if not dialog.use_history or not use_history else [*history, turn],
             is_detailed_request=mode is not Mode.CHAT,
             is_coding_request=mode is Mode.CODE,
             complete=True,
-            system_prompt=system_prompt
-            + ("\n\n" + correction if correction else ""),
+            system_prompt=instructions,
             **({"short_answer": True} if force_gpu_query else {}),
+            **({"response_schema": TYPED_OUTPUT_SCHEMA} if typed_mode else {}),
         )
         if force_search_query:
             logging.info(
                 "request_search generation_ms=%.1f",
                 (monotonic() - generation_started) * 1000,
             )
+        if typed_mode:
+            typed_reply = parse_typed_output(raw)
+            if typed_reply is not None:
+                return (
+                    typed_reply.text,
+                    typed_reply.sticker,
+                    typed_reply.sticker is not None,
+                    raw,
+                )
+        typed_reply = None
         return (*clean_response(raw, mode, code_only=code_only), raw)
 
     result, emoji, sticker, raw = await generate(search_context)
@@ -2352,7 +2425,11 @@ async def _generate_with_retries(
         and (DEADPAN_PUNCHLINE.match(model_text) or DOUBLE_ENTENDRE.search(model_text))
     )
     fresh_hint = bool(DOUBLE_ENTENDRE.search(model_text))
-    if fresh_joke and not fresh_topic_reply_is_on_topic(result, is_hint=fresh_hint):
+    if (
+        fresh_joke
+        and not typed_action_only(result)
+        and not fresh_topic_reply_is_on_topic(result, is_hint=fresh_hint)
+    ):
         correction = (
             "Ответ не прошёл проверку. Напиши другой короткий ответ по исходной шутке "
             "или намёку. Для шутки назови и обыграй предмет или конкретную деталь из "
@@ -2363,7 +2440,7 @@ async def _generate_with_retries(
         result, emoji, sticker, raw = await generate(
             search_context, correction, use_history=False
         )
-    if pinned:
+    if pinned and not typed_action_only(result):
         result, emoji, sticker, raw = await _retry_with_pinned_facts(
             generate, result, emoji, sticker, raw, pinned, search_context
         )
@@ -2391,7 +2468,12 @@ async def _generate_with_retries(
     )
     if searched is not None:
         result, emoji, sticker, search_context = searched
-    if not valid_result(result) or advice_retry or (safe and not safe_reply(result)):
+    action_only = typed_action_only(result)
+    if (
+        (not valid_result(result) and not action_only)
+        or advice_retry
+        or (safe and not safe_reply(result) and not action_only)
+    ):
         logging.info(
             "Reply render rejected mode=%s rofl=%s empty_raw=%s; retrying",
             mode.name,
@@ -2413,6 +2495,7 @@ async def _generate_with_retries(
         result, emoji, sticker, _ = await generate(
             search_context, correction, use_history=not deflected
         )
+    action_only = typed_action_only(result)
     result, sticker, suppress_auto_sticker = _finalize_reply(
         result,
         sticker,
@@ -2423,6 +2506,7 @@ async def _generate_with_retries(
         style=style,
         force_gpu_query=force_gpu_query,
         valid_result=valid_result,
+        allow_empty=action_only,
     )
     result = _neutralize_handle(result, ctx.sender_name)
     return _GeneratedReply(
@@ -2431,4 +2515,6 @@ async def _generate_with_retries(
         sticker=sticker,
         suppress_auto_sticker=suppress_auto_sticker,
         search_context=search_context,
+        reaction=typed_reply.reaction if typed_reply else None,
+        explicit_sticker=bool(typed_reply and typed_reply.sticker),
     )
