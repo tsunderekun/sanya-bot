@@ -41,6 +41,8 @@ def _keep_alive(raw: str) -> int | str:
 OLLAMA_KEEP_ALIVE = _keep_alive(os.getenv("OLLAMA_KEEP_ALIVE", "30m"))
 CHAT_THINK_BUDGET = int(os.getenv("CHAT_THINK_BUDGET", "700"))
 MAX_HISTORY = max(1, min(250, int(os.getenv("MAX_HISTORY_LENGTH", "100"))))
+# Пауза в часах, после которой начинается новый диалог. 0 отключает границу.
+SESSION_IDLE_HOURS = float(os.getenv("SESSION_IDLE_HOURS", "6"))
 MAX_CONTEXT_CHARS = max(1, min(14000, int(os.getenv("MAX_CONTEXT_CHARS", "14000"))))
 MAX_QUEUE_SIZE = int(os.getenv("MAX_QUEUE_SIZE", "20"))
 USER_COOLDOWN_SECONDS = float(os.getenv("USER_COOLDOWN_SECONDS", "5.0"))
