@@ -144,6 +144,17 @@ class MentionAllTests(unittest.IsolatedAsyncioTestCase):
         self.assertNotIn('tg://user?id=3"', message.reply.await_args.args[0])
         bot.get_chat_member.assert_awaited_once_with(-100, 2)
 
+    async def test_consent_works_without_prior_messages(self):
+        message = group_message(1)
+        bot = NS(
+            get_chat_administrators=AsyncMock(return_value=[member(1)]),
+            get_chat_member=AsyncMock(side_effect=lambda _, uid: member(uid)),
+        )
+        db = fake_db(speakers=[], allowed=[2])
+        await mention_all(message, bot, db, {})
+        self.assertIn('tg://user?id=2"', message.reply.await_args.args[0])
+        bot.get_chat_member.assert_awaited_once_with(-100, 2)
+
     async def test_group_cooldown_is_shared_for_authorized_callers(self):
         message = group_message(4)
         bot = NS(get_chat_administrators=AsyncMock(return_value=[member(1), member(4)]))

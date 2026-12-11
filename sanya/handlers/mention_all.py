@@ -103,8 +103,6 @@ async def mention_all(
         uid: user for uid, user in admin_users.items() if uid in allowed
     }
 
-    ids = await db.run(Repository.list_chat_speakers, chat_id)
-
     async def lookup(user_id: int):
         try:
             member = await bot.get_chat_member(chat_id, user_id)
@@ -118,11 +116,9 @@ async def mention_all(
         return member.user if _is_present(member) and not member.user.is_bot else None
 
     caller_id = author.id if author else None
-    pending = [
-        uid
-        for uid in ids
-        if uid not in admin_users and uid != caller_id and uid in allowed
-    ]
+    pending = sorted(
+        uid for uid in allowed if uid not in admin_users and uid != caller_id
+    )
     incomplete = False
     for start in range(0, len(pending), _LOOKUP_CONCURRENCY):
         members = await asyncio.gather(
@@ -154,8 +150,8 @@ async def mention_all(
             )
         elif allowed:
             text = (
-                "Среди известных участников никто не разрешил тег. "
-                "Пусть напишут /allme on."
+                "Не нашёл в группе тех, кто разрешил тег. "
+                "Пусть проверят /allme on."
             )
         else:
             text = "Пока никто не разрешил тег через /allme on."
