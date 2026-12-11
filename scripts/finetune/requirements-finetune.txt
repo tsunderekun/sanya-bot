@@ -1,0 +1,17 @@
+# GPU stack for scripts/finetune/train_lora.py (LFM3-1.7B QLoRA/LoRA).
+#
+# Use a separate virtualenv, not the bot's runtime one. Install PyTorch first
+# from the CUDA index that matches the driver, then the rest:
+#
+#   pip install --index-url https://download.pytorch.org/whl/cu128 "torch>=2.6,<3"
+#   pip install -r scripts/finetune/requirements-finetune.txt
+#
+# The pinned lines below are the versions the trainer was written against.
+# They require Python 3.10+ (tested on 3.12).
+torch>=2.6,<3
+transformers>=5.24,<6
+trl>=1.16,<2
+peft>=0.21,<0.22
+accelerate>=1.0,<2
+datasets>=3,<5
+bitsandbytes>=0.45,<1
