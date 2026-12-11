@@ -78,6 +78,7 @@ class ChatRequest:
     seed: int
     timeout: float = DEFAULT_TIMEOUT
     options: dict[str, Any] = field(default_factory=dict)
+    think: bool = False
 
 
 ChatFn = Callable[[ChatRequest], str]
@@ -164,6 +165,7 @@ def chat(request: ChatRequest) -> str:
         "model": request.model,
         "messages": list(request.messages),
         "stream": False,
+        "think": request.think,
         "options": {"seed": request.seed, **request.options},
     }
     url = request.base_url.rstrip("/") + "/api/chat"
@@ -207,6 +209,7 @@ def run_case(
     system_prompt: str,
     options: dict[str, Any] | None,
     timeout: float,
+    think: bool = False,
     chat_fn: ChatFn,
 ) -> dict:
     started = monotonic()
@@ -220,6 +223,7 @@ def run_case(
         seed=seed,
         timeout=timeout,
         options=dict(options or {}),
+        think=think,
     )
     try:
         text = chat_fn(request)
@@ -299,6 +303,7 @@ def _manifest(
     system_prompt: str,
     system_prompt_source: str,
     options: dict[str, Any],
+    think: bool = False,
 ) -> dict:
     return {
         "created_at": _utc_now(),
@@ -311,6 +316,7 @@ def _manifest(
         "system_prompt_source": system_prompt_source,
         "system_prompt_sha256": _sha256_text(system_prompt),
         "system_prompt_chars": len(system_prompt),
+        "think": think,
         **options,
         "python": platform.python_version(),
         "platform": sys.platform,
@@ -328,6 +334,7 @@ def run_dataset(
     system_prompt_source: str,
     options: dict[str, Any] | None = None,
     timeout: float = DEFAULT_TIMEOUT,
+    think: bool = False,
     chat_fn: ChatFn | None = None,
     on_result: ResultCallback | None = None,
 ) -> dict:
@@ -345,6 +352,7 @@ def run_dataset(
                 system_prompt=system_prompt,
                 options=options,
                 timeout=timeout,
+                think=think,
                 chat_fn=chat_fn,
             )
             results.append(result)
@@ -359,6 +367,7 @@ def run_dataset(
             system_prompt=system_prompt,
             system_prompt_source=system_prompt_source,
             options=options,
+            think=think,
         ),
         "cases": results,
         "summary": summarize(results),
@@ -714,6 +723,7 @@ def run_all(
     system_prompt_source: str,
     options: dict[str, Any] | None = None,
     timeout: float = DEFAULT_TIMEOUT,
+    think: bool = False,
     chat_fn: ChatFn | None = None,
     on_result: ResultCallback | None = None,
 ) -> tuple[dict, str]:
@@ -741,6 +751,7 @@ def run_all(
                 system_prompt_source=system_prompt_source,
                 options=options,
                 timeout=timeout,
+                think=think,
                 chat_fn=chat_fn,
                 on_result=on_result,
             )
@@ -849,6 +860,11 @@ def build_parser() -> argparse.ArgumentParser:
         help="файл с system prompt (по умолчанию sanya.prompts.SYSTEM_PROMPT)",
     )
     parser.add_argument("--timeout", type=float, default=DEFAULT_TIMEOUT)
+    parser.add_argument(
+        "--think",
+        action="store_true",
+        help="разрешить thinking-режим (по умолчанию выключен, как в боте)",
+    )
     parser.add_argument("--temperature", type=float, default=None)
     parser.add_argument("--top-p", dest="top_p", type=float, default=None)
     parser.add_argument("--top-k", dest="top_k", type=int, default=None)
@@ -977,6 +993,7 @@ def main(argv: Sequence[str] | None = None) -> int:
         system_prompt_source=system_prompt_source,
         options=_options_from_args(args),
         timeout=args.timeout,
+        think=args.think,
         on_result=progress,
     )
 
