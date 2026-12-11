@@ -84,3 +84,34 @@ python -m pytest -q tests/test_deploy_script.py
 ```
 
 CI дополнительно проверяет синтаксис (`bash -n scripts/deploy.sh`) перед pytest.
+
+## Member roster worker (MTProto)
+
+Обычный Bot API не умеет перечислять участников группы. Отдельный процесс
+`sanya.member_worker` подключается к Telegram по MTProto (Telethon) и обновляет
+таблицы `chat_members` / `chat_member_sync`, чтобы `/all` мог тегать полный
+список без запроса `getChatMember` по каждому пользователю.
+
+Перед первым запуском:
+
+1. Получи `api_id` и `api_hash` на https://my.telegram.org (раздел API development tools).
+2. Добавь в `~/sanya-bot/.env`:
+   ```
+   TELEGRAM_API_ID=...
+   TELEGRAM_API_HASH=...
+   ```
+3. Бот должен быть администратором в группах, где нужен полный список.
+4. Установи зависимости: `venv/bin/python -m pip install -r requirements.txt`.
+5. Поставь unit-файл и запусти службу:
+   ```bash
+   cp deploy/sanya-member-worker.service ~/.config/systemd/user/
+   systemctl --user daemon-reload
+   systemctl --user enable --now sanya-member-worker.service
+   ```
+
+Проверка: `systemctl --user status sanya-member-worker` и
+`journalctl --user -u sanya-member-worker -n 50 --no-pager`. Если `TELEGRAM_API_ID`
+или `TELEGRAM_API_HASH` не заданы, воркер пишет причину в журнал и завершается
+без перезапуска (`Restart=on-failure`). Без воркера `/all` продолжает работать
+в старом режиме: зовёт только тех, кого удалось проверить через `getChatMember`.
+

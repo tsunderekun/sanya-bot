@@ -16,19 +16,39 @@ def member(uid, status="member", *, name="Кент", is_bot=False, is_member=Fal
     return NS(
         status=status,
         is_member=is_member,
-        user=NS(id=uid, first_name=name, is_bot=is_bot),
+        user=NS(id=uid, first_name=name, last_name="", username="", is_bot=is_bot),
     )
 
 
-def fake_db(*, speakers=(), allowed=()):
+def roster_row(uid, *, name="Кент", is_bot=0):
+    return {
+        "user_id": uid,
+        "first_name": name,
+        "last_name": "",
+        "username": "",
+        "is_bot": is_bot,
+    }
+
+
+def fake_db(*, roster=None, allowed=()):
     allowed = set(allowed)
-    speakers = list(speakers)
+    roster = roster or {
+        "members": [],
+        "last_synced_at": None,
+        "last_attempt_at": None,
+        "last_error": None,
+    }
 
     async def run(method, *args):
         if method is Repository.list_all_allowed:
             return set(allowed)
-        if method is Repository.list_chat_speakers:
-            return list(speakers)
+        if method is Repository.get_member_roster:
+            return roster
+        if method in (
+            Repository.request_member_sync,
+            Repository.register_member_sync_chat,
+        ):
+            return None
         raise AssertionError(f"unexpected repository call: {method}")
 
     return NS(run=AsyncMock(side_effect=run))
@@ -36,7 +56,7 @@ def fake_db(*, speakers=(), allowed=()):
 
 def group_message(uid, *, text=None, chat_id=-100):
     return NS(
-        chat=NS(id=chat_id, type="supergroup"),
+        chat=NS(id=chat_id, type="supergroup", title="Test chat"),
         from_user=member(uid).user,
         sender_chat=None,
         forward_origin=None,
@@ -54,12 +74,83 @@ class MentionAllTests(unittest.IsolatedAsyncioTestCase):
     async def test_regular_member_cannot_call_all(self):
         message = group_message(2)
         bot = NS(get_chat_administrators=AsyncMock(return_value=[member(1)]))
-        db = fake_db(speakers=[1, 2], allowed=[1, 2])
+        db = fake_db(allowed=[1, 2])
         cooldowns = {}
         await mention_all(message, bot, db, cooldowns)
         self.assertIn("только админ", message.reply.await_args.args[0])
         self.assertEqual(cooldowns, {})
         db.run.assert_not_awaited()
+
+    async def test_roster_tags_allowed_members_without_member_lookups(self):
+        message = group_message(1)
+        bot = NS(
+            get_chat_administrators=AsyncMock(return_value=[member(1)]),
+            get_chat_member=AsyncMock(),
+        )
+        db = fake_db(
+            roster={
+                "members": [
+                    roster_row(2, name="Аня"),
+                    roster_row(3, name="Боря"),
+                    roster_row(4, is_bot=1),
+                ],
+                "last_synced_at": "2026-12-11 12:00:00",
+                "last_attempt_at": None,
+                "last_error": None,
+            },
+            allowed={2, 4},
+        )
+        await mention_all(message, bot, db, {})
+        text = message.reply.await_args.args[0]
+        self.assertIn('tg://user?id=2"', text)
+        self.assertNotIn('tg://user?id=3"', text)
+        self.assertNotIn('tg://user?id=4"', text)
+        self.assertIn("из 2", text)
+        bot.get_chat_member.assert_not_awaited()
+
+    async def test_roster_looks_up_only_newly_consented_members(self):
+        message = group_message(1)
+        bot = NS(
+            get_chat_administrators=AsyncMock(return_value=[member(1)]),
+            get_chat_member=AsyncMock(return_value=member(3)),
+        )
+        db = fake_db(
+            roster={
+                "members": [roster_row(2)],
+                "last_synced_at": "2026-12-11 12:00:00",
+                "last_attempt_at": None,
+                "last_error": None,
+            },
+            allowed={2, 3},
+        )
+        await mention_all(message, bot, db, {})
+        text = message.reply.await_args.args[0]
+        self.assertIn('tg://user?id=2"', text)
+        self.assertIn('tg://user?id=3"', text)
+        bot.get_chat_member.assert_awaited_once_with(-100, 3)
+
+    async def test_roster_adds_allowed_admin_missing_from_cache(self):
+        message = group_message(1)
+        bot = NS(
+            get_chat_administrators=AsyncMock(
+                return_value=[member(1), member(2)]
+            ),
+            get_chat_member=AsyncMock(),
+        )
+        db = fake_db(
+            roster={
+                "members": [roster_row(3)],
+                "last_synced_at": "2026-12-11 12:00:00",
+                "last_attempt_at": None,
+                "last_error": None,
+            },
+            allowed={2, 3},
+        )
+        await mention_all(message, bot, db, {})
+        text = message.reply.await_args.args[0]
+        self.assertIn('tg://user?id=2"', text)
+        self.assertIn('tg://user?id=3"', text)
+        bot.get_chat_member.assert_not_awaited()
 
     async def test_partial_lookup_tags_only_confirmed_and_allowed_people(self):
         message = group_message(1)
@@ -78,7 +169,7 @@ class MentionAllTests(unittest.IsolatedAsyncioTestCase):
                 side_effect=[member(2), stale, limited, member(5, "left")]
             ),
         )
-        db = fake_db(speakers=[1, 2, 3, 4, 5, 6], allowed=[1, 2, 3, 4, 5, 6])
+        db = fake_db(allowed=[1, 2, 3, 4, 5, 6])
         cooldowns = {}
         with (
             patch("sanya.handlers.mention_all.monotonic", return_value=100),
@@ -108,14 +199,6 @@ class MentionAllTests(unittest.IsolatedAsyncioTestCase):
             get_chat_member=AsyncMock(side_effect=lambda _, uid: members[uid]),
         )
         async with Database(path) as db:
-            for mid, (cid, uid, role) in enumerate(
-                [(-100, uid, "user") for uid in members]
-                + [(-200, 8, "user"), (-100, 9, "assistant"), (-100, 3, "user")],
-                start=1,
-            ):
-                await db.run(
-                    Repository.save_message, cid, mid, None, uid, "test", role, "Привет"
-                )
             for uid in (2, 3, 4, 5, 6, 7):
                 await db.run(Repository.set_all_consent, -100, uid, "allowed")
             cooldowns = {}
@@ -138,7 +221,7 @@ class MentionAllTests(unittest.IsolatedAsyncioTestCase):
             get_chat_administrators=AsyncMock(return_value=[member(1)]),
             get_chat_member=AsyncMock(return_value=member(2)),
         )
-        db = fake_db(speakers=[1, 2, 3], allowed=[2])
+        db = fake_db(allowed=[2])
         await mention_all(message, bot, db, {})
         self.assertIn('tg://user?id=2"', message.reply.await_args.args[0])
         self.assertNotIn('tg://user?id=3"', message.reply.await_args.args[0])
@@ -150,7 +233,7 @@ class MentionAllTests(unittest.IsolatedAsyncioTestCase):
             get_chat_administrators=AsyncMock(return_value=[member(1)]),
             get_chat_member=AsyncMock(side_effect=lambda _, uid: member(uid)),
         )
-        db = fake_db(speakers=[], allowed=[2])
+        db = fake_db(allowed=[2])
         await mention_all(message, bot, db, {})
         self.assertIn('tg://user?id=2"', message.reply.await_args.args[0])
         bot.get_chat_member.assert_awaited_once_with(-100, 2)
@@ -158,7 +241,7 @@ class MentionAllTests(unittest.IsolatedAsyncioTestCase):
     async def test_group_cooldown_is_shared_for_authorized_callers(self):
         message = group_message(4)
         bot = NS(get_chat_administrators=AsyncMock(return_value=[member(1), member(4)]))
-        db = fake_db(speakers=[], allowed=[1, 4])
+        db = fake_db(allowed=[1, 4])
         cooldowns = {}
         for now, chat_id, uid, expected in (
             (0, -100, 4, 'tg://user?id=1"'),
@@ -201,7 +284,7 @@ class MentionAllTests(unittest.IsolatedAsyncioTestCase):
             get_chat_administrators=AsyncMock(return_value=[member(1)]),
             get_chat_member=AsyncMock(return_value=member(1)),
         )
-        db = fake_db(speakers=[1], allowed=[1, 42])
+        db = fake_db(allowed=[1, 42])
         with patch("sanya.handlers.mention_all.ADMIN_IDS", {42}):
             await mention_all(message, bot, db, {})
         self.assertIn('tg://user?id=1"', message.reply.await_args.args[0])

@@ -339,6 +339,13 @@ async def process_chat_message(
     ):
         return
 
+    if not is_private:
+        await db.run(
+            Repository.register_member_sync_chat,
+            message.chat.id,
+            getattr(message.chat, "title", "") or "",
+        )
+
     # Обработка реплая: добавляем цитату текстового сообщения или стикера, на которое ответили
     reply_quote_prefix = ""
     if message.reply_to_message and not has_reply_photo:

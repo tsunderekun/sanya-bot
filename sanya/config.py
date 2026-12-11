@@ -53,6 +53,23 @@ OCR_ENABLED = os.getenv("OCR_ENABLED", "true").lower() in ("1", "true", "yes")
 PIPER_MODEL_PATH = os.getenv("PIPER_MODEL_PATH", "").strip()
 
 BOT_TOKEN = os.getenv("TELEGRAM_BOT_TOKEN", "")
+
+# MTProto member worker (Telethon). The HTTP Bot API cannot list group members,
+# so a separate worker builds a cached roster for /all.
+TELEGRAM_API_ID = int(os.getenv("TELEGRAM_API_ID") or os.getenv("API_ID") or "0")
+TELEGRAM_API_HASH = (
+    os.getenv("TELEGRAM_API_HASH") or os.getenv("API_HASH") or ""
+).strip()
+MEMBER_SYNC_INTERVAL = max(60, int(os.getenv("MEMBER_SYNC_INTERVAL", "900")))
+MEMBER_SYNC_RETRY = max(30, int(os.getenv("MEMBER_SYNC_RETRY", "300")))
+MEMBER_WORKER_POLL = max(5, int(os.getenv("MEMBER_WORKER_POLL", "30")))
+MEMBER_SYNC_BATCH = max(1, int(os.getenv("MEMBER_SYNC_BATCH", "3")))
+MEMBER_SESSION_PATH = Path(
+    os.getenv(
+        "MEMBER_SESSION_PATH",
+        str(Path.home() / ".local" / "state" / "sanya-bot" / "member_worker"),
+    )
+)
 OPENAI_BASE_URL = os.getenv("OPENAI_BASE_URL", "http://localhost:11434")
 MODEL_NAME = os.getenv("MODEL_NAME", "sanya:latest")
 VISION_MODEL_NAME = os.getenv("VISION_MODEL_NAME", "moondream:latest")

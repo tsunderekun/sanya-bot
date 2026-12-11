@@ -42,6 +42,31 @@ def initialize(conn):
         );
     """)
     conn.execute("""
+        CREATE TABLE IF NOT EXISTS chat_member_sync (
+            chat_id INTEGER PRIMARY KEY,
+            title TEXT DEFAULT '',
+            requested_at TIMESTAMP,
+            last_attempt_at TIMESTAMP,
+            last_synced_at TIMESTAMP,
+            last_error TEXT
+        );
+    """)
+    conn.execute("""
+        CREATE TABLE IF NOT EXISTS chat_members (
+            chat_id INTEGER NOT NULL,
+            user_id INTEGER NOT NULL,
+            first_name TEXT DEFAULT '',
+            last_name TEXT DEFAULT '',
+            username TEXT DEFAULT '',
+            is_bot INTEGER NOT NULL DEFAULT 0,
+            updated_at TIMESTAMP DEFAULT CURRENT_TIMESTAMP,
+            PRIMARY KEY (chat_id, user_id)
+        );
+    """)
+    conn.execute(
+        "CREATE INDEX IF NOT EXISTS idx_chat_members_chat ON chat_members(chat_id);"
+    )
+    conn.execute("""
         CREATE TABLE IF NOT EXISTS chat_sticker_levels (
             chat_id INTEGER PRIMARY KEY,
             level INTEGER NOT NULL CHECK (level BETWEEN 0 AND 3)
