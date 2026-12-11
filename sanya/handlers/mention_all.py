@@ -10,15 +10,18 @@ from aiogram.enums import ChatMemberStatus, ChatType
 from aiogram.exceptions import TelegramAPIError, TelegramBadRequest
 from aiogram.filters import Command
 
+from ..config import ADMIN_IDS
 from ..database import Database
 from ..repository import Repository
 
 log = logging.getLogger(__name__)
 _CALL = re.compile(r"^\s*@all(?=\s|$)", re.I)
-_ADMIN_COOLDOWN = 5 * 60
-_MEMBER_COOLDOWN = 15 * 60
+_COOLDOWN = 5 * 60
 _BATCH_SIZE = 20
 _LOOKUP_CONCURRENCY = 4
+_GROUPS = (ChatType.GROUP, ChatType.SUPERGROUP)
+_CONSENT_ON = frozenset({"on", "вкл", "включить", "да", "+", "1"})
+_CONSENT_OFF = frozenset({"off", "выкл", "выключить", "нет", "-", "0"})
 
 
 def _is_present(member) -> bool:
@@ -34,10 +37,21 @@ def _mention(user: types.User) -> str:
     return f'<a href="tg://user?id={user.id}">{escape(label)}</a>'
 
 
+async def _member_count(bot: Bot, chat_id: int) -> int | None:
+    method = getattr(bot, "get_chat_member_count", None)
+    if method is None:
+        return None
+    try:
+        count = await method(chat_id)
+    except TelegramAPIError:
+        return None
+    return count if isinstance(count, int) else None
+
+
 async def mention_all(
     message: types.Message, bot: Bot, db: Database, cooldowns: dict[int, float]
 ):
-    if message.chat.type not in (ChatType.GROUP, ChatType.SUPERGROUP):
+    if message.chat.type not in _GROUPS:
         await message.reply("@all работает только в группе.")
         return
     chat_id = message.chat.id
@@ -54,22 +68,25 @@ async def mention_all(
     except TelegramAPIError:
         await message.reply("Не получилось проверить админов группы.")
         return
-    people = {m.user.id: m.user for m in admins if not m.user.is_bot}
-    is_admin = anonymous_admin or (author is not None and author.id in people)
+    admin_users = {m.user.id: m.user for m in admins if not m.user.is_bot}
+    is_group_admin = anonymous_admin or (
+        author is not None and author.id in admin_users
+    )
+    is_owner = author is not None and author.id in ADMIN_IDS
+    if not (is_group_admin or is_owner):
+        await message.reply(
+            "Звать всех может только админ группы или владелец бота."
+        )
+        return
 
     now = monotonic()
-    for key in [
-        key for key, last in cooldowns.items() if now - last >= _MEMBER_COOLDOWN
-    ]:
-        del cooldowns[key]
     previous = cooldowns.get(chat_id)
-    delay = _ADMIN_COOLDOWN if is_admin else _MEMBER_COOLDOWN
     if previous is not None:
-        remaining = delay - (now - previous)
+        remaining = _COOLDOWN - (now - previous)
         if remaining > 0:
             minutes, seconds = divmod(ceil(remaining), 60)
             await message.reply(
-                f"Уже звали всех. До следующего вызова для тебя: {minutes}:{seconds:02d}."
+                f"Уже звали всех. Следующий вызов через {minutes}:{seconds:02d}."
             )
             return
     cooldowns[chat_id] = now
@@ -79,6 +96,12 @@ async def mention_all(
             cooldowns.pop(chat_id, None)
         else:
             cooldowns[chat_id] = previous
+
+    allowed = await db.run(Repository.list_all_allowed, chat_id)
+    allowed = set(allowed or ())
+    people = {
+        uid: user for uid, user in admin_users.items() if uid in allowed
+    }
 
     ids = await db.run(Repository.list_chat_speakers, chat_id)
 
@@ -95,7 +118,11 @@ async def mention_all(
         return member.user if _is_present(member) and not member.user.is_bot else None
 
     caller_id = author.id if author else None
-    pending = [uid for uid in ids if uid not in people and uid != caller_id]
+    pending = [
+        uid
+        for uid in ids
+        if uid not in admin_users and uid != caller_id and uid in allowed
+    ]
     incomplete = False
     for start in range(0, len(pending), _LOOKUP_CONCURRENCY):
         members = await asyncio.gather(
@@ -120,21 +147,80 @@ async def mention_all(
         people.pop(author.id, None)
     if not people:
         restore_cooldown()
-        await message.reply(
-            "Telegram не дал проверить участников, а других подтверждённых нет. "
-            "Если это повторяется, проверь, что бот назначен админом группы."
-            if incomplete
-            else "Не нашёл других известных участников этой группы."
-        )
+        if incomplete:
+            text = (
+                "Telegram не дал проверить участников, а других подтверждённых нет. "
+                "Проверь, что бот назначен админом группы."
+            )
+        elif allowed:
+            text = (
+                "Среди известных участников никто не разрешил тег. "
+                "Пусть напишут /allme on."
+            )
+        else:
+            text = "Пока никто не разрешил тег через /allme on."
+        await message.reply(text)
         return
+
     mentions = [_mention(user) for user in people.values()]
+    total = await _member_count(bot, chat_id)
     for start in range(0, len(mentions), _BATCH_SIZE):
-        header = f"Зову известных участников: {len(mentions)}\n" if not start else ""
-        if not start and incomplete:
-            header += "Telegram дал проверить не всех. Зову только подтверждённых.\n"
+        header = f"Зову участников: {len(mentions)}\n" if not start else ""
+        if not start:
+            if total:
+                header += (
+                    f"В группе {total}; тегаю только тех, кто разрешил /allme on.\n"
+                )
+            else:
+                header += "Тегаю только тех, кто разрешил /allme on.\n"
+            if incomplete:
+                header += "Telegram дал проверить не всех. Зову только подтверждённых.\n"
         await message.reply(
             header + ", ".join(mentions[start : start + _BATCH_SIZE]),
             parse_mode="HTML",
+        )
+
+
+async def all_consent(message: types.Message, db: Database):
+    if message.chat.type not in _GROUPS:
+        await message.reply(
+            "Команда работает в группе: там она решает, можно ли звать тебя через /all."
+        )
+        return
+    author = message.from_user
+    if not author or author.is_bot or message.sender_chat:
+        return
+    chat_id, user_id = message.chat.id, author.id
+    parts = (message.text or "").split(maxsplit=1)
+    arg = parts[1].strip().casefold() if len(parts) > 1 else ""
+    if not arg:
+        state = await db.run(Repository.get_all_consent, chat_id, user_id)
+        if state == "allowed":
+            await message.reply(
+                "Тебя можно звать через /all. Выключить: /allme off."
+            )
+        elif state == "denied":
+            await message.reply(
+                "Тебя не зовут через /all. Включить: /allme on."
+            )
+        else:
+            await message.reply(
+                "По умолчанию тебя не зовут через /all. Разрешить: /allme on."
+            )
+        return
+    if arg in _CONSENT_ON:
+        await db.run(Repository.set_all_consent, chat_id, user_id, "allowed")
+        await message.reply(
+            "Готово: тебя можно звать через /all. Выключить: /allme off."
+        )
+    elif arg in _CONSENT_OFF:
+        await db.run(Repository.set_all_consent, chat_id, user_id, "denied")
+        await message.reply(
+            "Готово: тебя больше не зовут через /all. Включить: /allme on."
+        )
+    else:
+        await message.reply(
+            "Использование: /allme on — разрешить тег, /allme off — запретить."
         )
 
 
@@ -147,4 +233,5 @@ def make_router() -> Router:
 
     router.message.register(handle, Command("all"))
     router.message.register(handle, F.text.regexp(_CALL))
+    router.message.register(all_consent, Command("allme", "all_me"))
     return router

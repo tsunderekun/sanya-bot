@@ -970,6 +970,32 @@ class Repository:
             is not None
         )
 
+    def get_all_consent(self, chat_id: int, user_id: int) -> str | None:
+        row = self.connection.execute(
+            "SELECT state FROM chat_all_consents WHERE chat_id = ? AND user_id = ?",
+            (chat_id, user_id),
+        ).fetchone()
+        return row[0] if row else None
+
+    def set_all_consent(self, chat_id: int, user_id: int, state: str) -> None:
+        if state not in ("allowed", "denied"):
+            raise ValueError(f"Unsupported /all consent state: {state}")
+        with self.connection as conn:
+            conn.execute(
+                "INSERT INTO chat_all_consents (chat_id, user_id, state) VALUES (?, ?, ?) "
+                "ON CONFLICT(chat_id, user_id) DO UPDATE SET "
+                "state = excluded.state, updated_at = CURRENT_TIMESTAMP",
+                (chat_id, user_id, state),
+            )
+
+    def list_all_allowed(self, chat_id: int) -> set[int]:
+        rows = self.connection.execute(
+            "SELECT user_id FROM chat_all_consents "
+            "WHERE chat_id = ? AND state = 'allowed'",
+            (chat_id,),
+        )
+        return {row[0] for row in rows}
+
     def set_kent_blocked(self, chat_id: int, user_id: int, blocked: bool) -> bool:
         with self.connection as conn:
             sql = (
@@ -1135,6 +1161,9 @@ class Repository:
                     "DELETE FROM messages WHERE user_id = ?", (user_id,)
                 )
                 deleted_messages = cur_msg.rowcount
+                conn.execute(
+                    "DELETE FROM chat_all_consents WHERE user_id = ?", (user_id,)
+                )
 
                 if not delete_profile:
                     conn.execute(

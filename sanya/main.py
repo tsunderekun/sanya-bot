@@ -172,7 +172,11 @@ async def register_commands(bot: Bot):
         for command in [
             BotCommand(command="help", description="Все команды и гайд по лору"),
             BotCommand(
-                command="all", description="Позвать известных участников группы"
+                command="all", description="Позвать участников группы (админ)"
+            ),
+            BotCommand(
+                command="allme",
+                description="Разрешить/запретить тег в /all",
             ),
             BotCommand(command="settings", description="Настройки чата с кнопками"),
             BotCommand(
@@ -218,6 +222,7 @@ async def register_commands(bot: Bot):
     group = (
         "help",
         "all",
+        "allme",
         "meme",
         "pic",
         "code",
