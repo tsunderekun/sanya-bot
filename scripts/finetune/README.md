@@ -16,25 +16,32 @@
 
 ## Данные
 
-Сейчас используются два экспорта:
+Сейчас используются три экспорта:
 
-- групповой чат (`result.json` в корне, gitignored);
-- личная переписка Сани (`Downloads/Telegram Desktop/result.json`).
+- личная переписка с одним кентом (`Downloads/Telegram Desktop/result.json`);
+- личная переписка с другим (`Downloads/Telegram Desktop/ChatExport_2026-12-11/result.json`);
+- обновлённый групповой чат (`Downloads/Telegram Desktop/ChatExport_2026-12-11 (1)/result.json`).
+
+Старый групповой `result.json` в корне репозитория не использовать вместе с новым:
+это тот же чат, будут дубли.
 
 Комбинированный срез:
 
 ```text
-131 324 сообщения, 2 источника
-25 475 сообщений Сани после базовых фильтров
-18 739 примеров: train 11 290 / val 3 494 / test 3 955
-median 153 токена, p95 196, max 347 (лимит 2048)
+145 885 сообщений, 3 источника
+27 343 сообщения Сани после базовых фильтров
+20 147 примеров: train 12 424 / val 4 190 / test 3 533
+median 153 токена, p95 196, max 470 (лимит 2048)
 ```
 
 Пересобрать:
 
 ```bash
 python -m scripts.finetune.export_telegram_sft \
-    --input result.json "$HOME/Downloads/Telegram Desktop/result.json" \
+    --input \
+      "$HOME/Downloads/Telegram Desktop/result.json" \
+      "$HOME/Downloads/Telegram Desktop/ChatExport_2026-12-11/result.json" \
+      "$HOME/Downloads/Telegram Desktop/ChatExport_2026-12-11 (1)/result.json" \
     --out-dir artifacts/finetune-combined
 ```
 

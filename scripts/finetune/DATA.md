@@ -175,18 +175,27 @@ python -m ruff check scripts/finetune/export_telegram_sft.py \
 
 ```bash
 python -m scripts.finetune.export_telegram_sft \
-    --input result.json "$HOME/Downloads/Telegram Desktop/result.json" \
+    --input \
+      "$HOME/Downloads/Telegram Desktop/result.json" \
+      "$HOME/Downloads/Telegram Desktop/ChatExport_2026-12-11/result.json" \
+      "$HOME/Downloads/Telegram Desktop/ChatExport_2026-12-11 (1)/result.json" \
     --out-dir artifacts/finetune-combined
 ```
 
-Текущий комбинированный срез (групповой экспорт + личная переписка):
+Текущий комбинированный срез (две личные переписки + обновлённый групповой
+экспорт):
 
-* 131 324 сообщения в двух источниках;
-* 25 475 сообщений Сани после базовых фильтров;
-* 18 739 примеров: train 11 290, val 3 494, test 3 955;
-* median completion 153 токена, p95 196, max 347 (лимит 2048);
-* PII: 1 058 usernames, 388 links, 9 phones, 14 IDs;
-* train 2021-07…2025-10, val 2025-10…2026-05, test 2026-05…2026-11.
+* 145 885 сообщений в трёх источниках;
+* 27 343 сообщения Сани после базовых фильтров;
+* 20 147 примеров: train 12 424, val 4 190, test 3 533;
+* median completion 153 токена, p95 196, max 470 (лимит 2048);
+* PII: 1 239 usernames, 498 links, 11 phones, 21 IDs;
+* train 2021-07…2025-11, val 2025-11…2026-05, test 2026-05…2026-12.
+
+Важно: в корне репозитория лежит **старый** групповой экспорт `result.json`
+(62 067 сообщений). Новый `ChatExport_2026-12-11 (1)/result.json` — тот же чат,
+но полнее (70 590 сообщений). Не передавай их вместе, иначе получишь дубли;
+используй только новый групповой экспорт.
 
 Примеры из разных источников не пересекаются по контексту, но повторяющиеся
 реплики Сани удаляются глобально. Это важно для лички и группы: одинаково
