@@ -282,35 +282,14 @@ rsync -av USER@HOST:/workspace/out/lfm3-sanya-lora/ artifacts/finetune/lfm3-sany
 QLoRA-адаптер накладывается на полные веса.
 
 ```bash
-python - <<'PY'
-from pathlib import Path
-
-import torch
-
-from peft import PeftModel
-from transformers import AutoModelForCausalLM, AutoTokenizer
-
-base_id = "LiquidAI/LFM3-1.7B"
-adapter = "artifacts/finetune/lfm3-sanya-lora"
-out = Path("artifacts/finetune/lfm3-sanya-merged")
-
-tokenizer = AutoTokenizer.from_pretrained(base_id, trust_remote_code=True)
-model = AutoModelForCausalLM.from_pretrained(
-    base_id,
-    dtype=torch.bfloat16,
-    device_map="cpu",
-    trust_remote_code=True,
-)
-model = PeftModel.from_pretrained(model, adapter)
-model = model.merge_and_unload()
-model.save_pretrained(out, safe_serialization=True)
-tokenizer.save_pretrained(out)
-print("merged:", out)
-PY
+python -m scripts.finetune.merge_lora \
+  --adapter artifacts/finetune/lfm3-sanya-lora \
+  --output artifacts/finetune/lfm3-sanya-merged
 ```
 
-Если RAM мало, делайте merge на GPU с `device_map="auto"` и
-`dtype=torch.bfloat16`.
+Скрипт грузит базу в bf16 на CPU, накладывает LoRA и сохраняет Safetensors.
+Нужно ~16 ГБ RAM и ~10 ГБ диска. Если RAM мало, делайте merge на GPU с
+`device_map="auto"` и `dtype=torch.bfloat16`.
 
 ### 6.2 Конвертировать в GGUF
 
