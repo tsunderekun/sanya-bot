@@ -88,6 +88,34 @@ def test_drops_short_user_turn() -> None:
     assert kept == []
 
 
+def test_drops_self_continuation() -> None:
+    question = (
+        "[Витя]: я винду на двд рв накатил когда делать нехуй было\n"
+        "[Спермер]: не\n"
+        "[Спермер]: колян кстати в доту играл я помню"
+    )
+    records = [sanya("приходил у меня на компе играл", question=question)]
+
+    kept, stats = filter_records(records, FilterOptions())
+
+    assert stats.dropped_self_continuation == 1
+    assert kept == []
+
+
+def test_keeps_rows_with_self_lines_but_foreign_reply_target() -> None:
+    question = (
+        "[Спермер]: не\n"
+        "[Витя]: а что там по видюхе, брать или нет"
+    )
+    records = [sanya("Бери, если не ссал прошить её сразу", question=question)]
+
+    kept, stats = filter_records(records, FilterOptions())
+
+    assert stats.kept_sanya == 1
+    assert stats.dropped_self_continuation == 0
+    assert len(kept) == 1
+
+
 def test_deduplicates_rows() -> None:
     records = [
         sanya("Проверь драйвер, у меня так же было, потом картридж сдох"),
