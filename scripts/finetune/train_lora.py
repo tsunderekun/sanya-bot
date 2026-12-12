@@ -521,7 +521,7 @@ def render_report(report: ValidationReport) -> str:
 
 def build_lora_config(args: argparse.Namespace) -> dict[str, Any]:
     """Return kwargs for ``peft.LoraConfig`` as a plain dict."""
-    return {
+    config = {
         "r": args.lora_r,
         "lora_alpha": args.lora_alpha,
         "lora_dropout": 0.05,
@@ -531,6 +531,12 @@ def build_lora_config(args: argparse.Namespace) -> dict[str, Any]:
             args.model, getattr(args, "target_modules", None)
         ),
     }
+    if "gemma" in (args.model or "").lower():
+        # Gemma 4 shares q_proj/k_proj names with the vision/audio towers.
+        config["exclude_modules"] = (
+            r"model\.(?:vision_tower|audio_tower|multi_modal_projector)\..*"
+        )
+    return config
 
 
 def build_quantization_config(
@@ -691,7 +697,7 @@ def train(
     model_kwargs: dict[str, Any] = {
         "trust_remote_code": True,
         "device_map": {"": 0},
-        "attn_implementation": "sdpa",
+        "attn_implementation": "eager" if model_class == "multimodal" else "sdpa",
         "dtype": model_dtype,
     }
     if quantization:

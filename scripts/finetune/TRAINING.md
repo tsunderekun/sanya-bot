@@ -189,6 +189,10 @@ python -m scripts.finetune.train_lora \
 | `--dry-run` | — | печать конфига и выход |
 | `--validate-only` | — | только валидация данных |
 
+Для Gemma 4 E4B: `--model-class multimodal`, `max_length 1024` (датасет
+укладывается в 816 токенов), QLoRA. Vision/audio tower автоматически
+исключаются из LoRA, а модель грузится с `attn_implementation="eager"`.
+
 `--dry-run` и `--validate-only` взаимоисключающие. `--dry-run` печатает
 конфиг в stdout, предупреждения и ошибки — в stderr; код возврата 1, если
 данные невалидны.

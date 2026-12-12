@@ -377,6 +377,7 @@ def test_gemma_target_modules(tmp_path: Path) -> None:
     )
     lora = build_lora_config(args)
     assert lora["target_modules"] == list(GEMMA_TARGET_MODULES)
+    assert "vision_tower" in lora["exclude_modules"]
     assert args.model_class == "multimodal"
 
 
