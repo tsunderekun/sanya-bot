@@ -297,6 +297,12 @@ python -m scripts.finetune.merge_lora \
 Нужно ~16 ГБ RAM и ~10 ГБ диска. Если RAM мало, делайте merge на GPU с
 `device_map="auto"` и `dtype=torch.bfloat16`.
 
+Для мультимодальных баз (Gemma 4) укажите `--model-class multimodal` или
+положитесь на автоопределение, а при нехватке RAM используйте
+`--dtype fp16` (вдвое меньше памяти, для Q4-квантования разницы нет).
+На WSL память поднимается в `C:\Users\<user>\.wslconfig`
+(`memory=24GB`, затем `wsl --shutdown`).
+
 ### 6.2 Конвертировать в GGUF
 
 Нужен свежий [llama.cpp](https://github.com/ggml-org/llama.cpp): архитектура
@@ -354,6 +360,27 @@ ollama show --template lfm3-sanya
 tools) это не всегда заканчивается хорошо: проверяйте `ollama show
 --template`, и при пустом/универсальном шаблоне используйте вариант с
 официальным Modelfile выше.
+
+Для Gemma 4 при создании через `/api/create` обязательно передавайте
+шаблон диалога и стоп-токены вручную, иначе модель получает склеенный
+текст без `<|turn>`-маркеров и отвечает мусором из 3–8 слов:
+
+```
+TEMPLATE "{{ if .System }}<bos><|turn>system
+{{ .System }}<turn|>
+{{ end }}{{ if .Prompt }}<|turn>user
+{{ .Prompt }}<turn|>
+{{ end }}<|turn>model
+{{ .Response }}<turn|>
+"
+PARAMETER stop <bos>
+PARAMETER stop <|turn>
+PARAMETER stop <turn|>
+PARAMETER stop <|turn>user
+```
+
+Сверяйтесь с `ollama show --modelfile sanya-llmfan46-heretic:q4`: рабочая
+модель должна содержать `TEMPLATE`, а не только `RENDERER gemma4`.
 
 В боте модель задаётся переменной `MODEL_NAME`:
 
