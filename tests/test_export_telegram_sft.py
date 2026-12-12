@@ -108,7 +108,7 @@ class FilterTests(unittest.TestCase):
             self_msg(3, "2025-01-01T10:02:00", "  Одно И то же сообщение "),
             self_msg(4, "2025-01-01T10:03:00", "совсем другое сообщение тут"),
         ]
-        result = build(raw, context=1)
+        result = build(raw, context=1, merge_gap=0)
         self.assertEqual(
             [example.completion for example in result.examples],
             ["одно и то же сообщение", "совсем другое сообщение тут"],
@@ -165,9 +165,73 @@ class PiiTests(unittest.TestCase):
             self_msg(2, "2025-01-01T10:01:00", "зайди на t.me/somechannel позже"),
             self_msg(3, "2025-01-01T10:02:00", "хорошо, договорились на завтра"),
         ]
-        result = build(raw, context=2, min_chars=8)
+        result = build(raw, context=2, min_chars=8, merge_gap=0)
         self.assertEqual(result.examples[0].completion, "зайди на [LINK] позже")
         self.assertIn("[USERNAME]", result.examples[1].prompt)
+
+
+class MergeTests(unittest.TestCase):
+    def test_consecutive_self_messages_become_one_target(self):
+        raw = [
+            msg(1, "2025-01-01T10:00:00", "begin the real context here"),
+            self_msg(2, "2025-01-01T10:01:00", "щас подлечу"),
+            self_msg(3, "2025-01-01T10:01:30", "ты помнишь где спермобанк"),
+        ]
+        result = build(raw, context=3)
+
+        self.assertEqual(len(result.examples), 1)
+        self.assertEqual(
+            result.examples[0].completion,
+            "щас подлечу\nты помнишь где спермобанк",
+        )
+        self.assertEqual(result.stats["targets"]["merged"], 1)
+
+    def test_gap_larger_than_limit_is_not_merged(self):
+        raw = [
+            msg(1, "2025-01-01T10:00:00", "begin the real context here"),
+            self_msg(2, "2025-01-01T10:01:00", "первое отдельное сообщение"),
+            self_msg(3, "2025-01-01T10:10:00", "второе отдельное сообщение"),
+        ]
+        result = build(raw, context=3, merge_gap=60)
+
+        self.assertEqual(
+            [example.completion for example in result.examples],
+            ["первое отдельное сообщение", "второе отдельное сообщение"],
+        )
+        self.assertEqual(result.stats["targets"]["merged"], 0)
+
+    def test_merged_chars_cap_stops_the_run(self):
+        raw = [
+            msg(1, "2025-01-01T10:00:00", "begin the real context here"),
+            self_msg(2, "2025-01-01T10:01:00", "а" * 30),
+            self_msg(3, "2025-01-01T10:01:10", "б" * 30),
+        ]
+        result = build(raw, context=3, max_merged_chars=40)
+
+        self.assertEqual(len(result.examples), 2)
+        self.assertEqual(result.stats["targets"]["merged"], 0)
+
+    def test_short_fragment_merges_into_long_answer(self):
+        raw = [
+            msg(1, "2025-01-01T10:00:00", "begin the real context here"),
+            self_msg(2, "2025-01-01T10:01:00", "не"),
+            self_msg(3, "2025-01-01T10:01:20", "колян кстати в доту играл я помню"),
+        ]
+        result = build(raw, context=3, min_chars=8)
+
+        self.assertEqual(len(result.examples), 1)
+        self.assertEqual(result.stats["targets"]["short"], 0)
+
+    def test_merge_gap_zero_disables_merging(self):
+        raw = [
+            msg(1, "2025-01-01T10:00:00", "begin the real context here"),
+            self_msg(2, "2025-01-01T10:01:00", "первое сообщение тут"),
+            self_msg(3, "2025-01-01T10:01:05", "второе сообщение тут"),
+        ]
+        result = build(raw, context=3, merge_gap=0)
+
+        self.assertEqual(len(result.examples), 2)
+        self.assertEqual(result.stats["targets"]["merged"], 0)
 
 
 class SplitTests(unittest.TestCase):
@@ -265,6 +329,7 @@ class StatsTests(unittest.TestCase):
             max_examples=2,
             val_from=datetime(2025, 6, 1),
             test_from=datetime(2025, 7, 1),
+            merge_gap=0,
         )
         self.assertEqual(len(result.examples), 2)
         self.assertEqual(result.stats["splits"]["train"]["examples"], 2)
@@ -310,6 +375,7 @@ class MultiSourceTests(unittest.TestCase):
             context=1,
             val_from=datetime(2025, 1, 2),
             test_from=datetime(2025, 1, 3),
+            merge_gap=0,
         )
         self.assertEqual([ex.completion for ex in result.examples], ["ответ один", "ответ два"])
         self.assertIn("привет из группы", result.examples[0].prompt)

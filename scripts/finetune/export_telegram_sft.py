@@ -25,6 +25,8 @@ DEFAULT_INPUT = Path("result.json")
 DEFAULT_OUT_DIR = Path("artifacts/finetune")
 DEFAULT_MIN_CHARS = 8
 DEFAULT_CONTEXT = 6
+DEFAULT_MERGE_GAP = 180
+DEFAULT_MAX_MERGED_CHARS = 400
 MAX_SENDER_NAME = 48
 DEFAULT_VAL_FRACTION = 0.8
 DEFAULT_TEST_FRACTION = 0.9
@@ -247,6 +249,65 @@ def render_prompt(system_prompt: str, context: Sequence[Message]) -> str:
     return f"{system_prompt.strip()}\n\n{history}".strip()
 
 
+def merge_self_runs(
+    messages: Sequence[Message],
+    self_id: str,
+    max_gap: int,
+    max_chars: int,
+) -> tuple[list[Message], int]:
+    """Merge consecutive self messages into a single target.
+
+    Sanya often split one thought into several Telegram messages. Without
+    merging, every fragment becomes its own training row and the model learns
+    to answer with context-free pieces. Messages are merged when they follow
+    each other, are at most ``max_gap`` seconds apart and the joined text stays
+    within ``max_chars``. ``max_gap <= 0`` disables merging.
+    """
+    if max_gap <= 0:
+        return list(messages), 0
+
+    result: list[Message] = []
+    merged_runs = 0
+    index = 0
+    while index < len(messages):
+        message = messages[index]
+        if message.sender_id != self_id:
+            result.append(message)
+            index += 1
+            continue
+
+        run = [message]
+        cursor = index + 1
+        while cursor < len(messages):
+            following = messages[cursor]
+            if following.sender_id != self_id:
+                break
+            previous = run[-1]
+            gap = (following.date - previous.date).total_seconds()
+            if gap > max_gap:
+                break
+            joined = "\n".join(item.text for item in (*run, following))
+            if len(joined) > max_chars:
+                break
+            run.append(following)
+            cursor += 1
+
+        if len(run) == 1:
+            result.append(message)
+        else:
+            merged_runs += 1
+            result.append(
+                replace(
+                    message,
+                    text="\n".join(item.text for item in run),
+                    date=run[-1].date,
+                )
+            )
+        index = cursor
+
+    return result, merged_runs
+
+
 def _process_source(
     messages: Sequence[Message],
     *,
@@ -257,6 +318,8 @@ def _process_source(
     val_at: datetime,
     test_at: datetime,
     seen: set[str],
+    merge_gap: int = DEFAULT_MERGE_GAP,
+    max_merged_chars: int = DEFAULT_MAX_MERGED_CHARS,
 ) -> dict[str, Any]:
     """Build examples for one source, sharing the dedupe set across sources."""
     dropped: Counter[str] = Counter()
@@ -268,6 +331,7 @@ def _process_source(
     targets_duplicate = 0
     targets_no_context = 0
 
+    cleaned_messages: list[Message] = []
     for message in messages:
         if message.service:
             dropped["service"] += 1
@@ -287,28 +351,33 @@ def _process_source(
         cleaned, hits = sanitize_pii(text)
         pii.update(hits)
         name, _ = sanitize_pii(normalize_text(message.sender_name))
-        clean_message = replace(message, text=cleaned, sender_name=name)
+        cleaned_messages.append(replace(message, text=cleaned, sender_name=name))
 
+    merged_messages, merged_runs = merge_self_runs(
+        cleaned_messages, self_id, merge_gap, max_merged_chars
+    )
+
+    for message in merged_messages:
         if message.sender_id != self_id:
-            history.append(clean_message)
+            history.append(message)
             continue
 
         targets_total += 1
-        if len(text) < min_chars:
+        if len(message.text) < min_chars:
             targets_short += 1
-            history.append(clean_message)
+            history.append(message)
             continue
-        key = cleaned.casefold()
+        key = message.text.casefold()
         if key in seen:
             targets_duplicate += 1
-            history.append(clean_message)
+            history.append(message)
             continue
         seen.add(key)
 
         context_messages = history[-context:]
         if not context_messages:
             targets_no_context += 1
-            history.append(clean_message)
+            history.append(message)
             continue
 
         examples.append(
@@ -316,11 +385,11 @@ def _process_source(
                 date=message.date,
                 split=split_for(message.date, val_at, test_at),
                 prompt=render_prompt(system_prompt, context_messages),
-                completion=cleaned,
+                completion=message.text,
                 context_size=len(context_messages),
             )
         )
-        history.append(clean_message)
+        history.append(message)
 
     return {
         "examples": examples,
@@ -330,6 +399,7 @@ def _process_source(
         "targets_short": targets_short,
         "targets_duplicate": targets_duplicate,
         "targets_no_context": targets_no_context,
+        "targets_merged": merged_runs,
     }
 
 
@@ -343,6 +413,8 @@ def build_examples(
     val_from: datetime | None = None,
     test_from: datetime | None = None,
     max_examples: int | None = None,
+    merge_gap: int = DEFAULT_MERGE_GAP,
+    max_merged_chars: int = DEFAULT_MAX_MERGED_CHARS,
 ) -> ExportResult:
     """Filter the export and turn target messages into SFT examples."""
     if min_chars < 0:
@@ -366,6 +438,8 @@ def build_examples(
         val_at=val_at,
         test_at=test_at,
         seen=set(),
+        merge_gap=merge_gap,
+        max_merged_chars=max_merged_chars,
     )
     examples = processed["examples"]
     dropped = processed["dropped"]
@@ -374,6 +448,7 @@ def build_examples(
     targets_short = processed["targets_short"]
     targets_duplicate = processed["targets_duplicate"]
     targets_no_context = processed["targets_no_context"]
+    targets_merged = processed["targets_merged"]
 
     available = Counter(example.split for example in examples)
     kept = examples
@@ -414,6 +489,7 @@ def build_examples(
             "short": targets_short,
             "duplicate": targets_duplicate,
             "no_context": targets_no_context,
+            "merged": targets_merged,
             "kept": len(kept),
         },
         "splits": splits,
@@ -443,6 +519,8 @@ def build_examples_multi(
     val_from: datetime | None = None,
     test_from: datetime | None = None,
     max_examples: int | None = None,
+    merge_gap: int = DEFAULT_MERGE_GAP,
+    max_merged_chars: int = DEFAULT_MAX_MERGED_CHARS,
 ) -> ExportResult:
     """Build one dataset from several Telegram exports.
 
@@ -476,6 +554,7 @@ def build_examples_multi(
     targets_short = 0
     targets_duplicate = 0
     targets_no_context = 0
+    targets_merged = 0
     for parsed in parsed_sources:
         processed = _process_source(
             parsed,
@@ -486,6 +565,8 @@ def build_examples_multi(
             val_at=val_at,
             test_at=test_at,
             seen=seen,
+            merge_gap=merge_gap,
+            max_merged_chars=max_merged_chars,
         )
         examples.extend(processed["examples"])
         dropped.update(processed["dropped"])
@@ -494,6 +575,7 @@ def build_examples_multi(
         targets_short += processed["targets_short"]
         targets_duplicate += processed["targets_duplicate"]
         targets_no_context += processed["targets_no_context"]
+        targets_merged += processed["targets_merged"]
 
     examples.sort(key=lambda example: (example.date, example.split))
     available = Counter(example.split for example in examples)
@@ -536,6 +618,7 @@ def build_examples_multi(
             "short": targets_short,
             "duplicate": targets_duplicate,
             "no_context": targets_no_context,
+            "merged": targets_merged,
             "kept": len(kept),
         },
         "splits": splits,
@@ -627,6 +710,21 @@ def build_parser() -> argparse.ArgumentParser:
         help="test start date, YYYY-MM-DD (default: 90%% of the export span)",
     )
     parser.add_argument(
+        "--merge-gap",
+        type=int,
+        default=DEFAULT_MERGE_GAP,
+        help=(
+            "merge consecutive self messages sent within N seconds into one "
+            "target (0 disables merging, default: %(default)s)"
+        ),
+    )
+    parser.add_argument(
+        "--merge-max-chars",
+        type=_positive_int,
+        default=DEFAULT_MAX_MERGED_CHARS,
+        help="cap the merged target length (default: %(default)s)",
+    )
+    parser.add_argument(
         "--max-examples",
         type=_positive_int,
         help="cap examples per split, keeping the earliest (default: no cap)",
@@ -667,6 +765,8 @@ def main(argv: Sequence[str] | None = None) -> int:
             val_from=parse_day(args.val_from) if args.val_from else None,
             test_from=parse_day(args.test_from) if args.test_from else None,
             max_examples=args.max_examples,
+            merge_gap=args.merge_gap,
+            max_merged_chars=args.merge_max_chars,
         )
     except (OSError, ValueError) as exc:
         print(f"error: {exc}", file=sys.stderr)

@@ -20,7 +20,7 @@ from dataclasses import dataclass, field
 from pathlib import Path
 
 DEFAULT_SANYA_MARKER = "Ты — Саня"
-DEFAULT_SELF_ALIASES = ("Спермер", "Саня")
+DEFAULT_SELF_ALIASES = ("Спермер", "Саня", "Арсевка")
 WORD_RE = re.compile(r"\w+")
 LINE_NAME_RE = re.compile(r"^\[([^\]]+)\]:", re.MULTILINE)
 
