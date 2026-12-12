@@ -80,6 +80,18 @@ QWEN_TARGET_MODULES = (
 )
 
 
+# Standard attention + MLP projections for Gemma-family text models.
+GEMMA_TARGET_MODULES = (
+    "q_proj",
+    "k_proj",
+    "v_proj",
+    "o_proj",
+    "gate_proj",
+    "up_proj",
+    "down_proj",
+)
+
+
 def resolve_target_modules(
     model_id: str, raw: str | None
 ) -> list[str] | str:
@@ -91,6 +103,8 @@ def resolve_target_modules(
         return list(DEFAULT_TARGET_MODULES)
     if "qwen" in lowered:
         return list(QWEN_TARGET_MODULES)
+    if "gemma" in lowered:
+        return list(GEMMA_TARGET_MODULES)
     return "all-linear"
 VALID_ROLES = frozenset({"system", "user", "assistant"})
 
@@ -568,6 +582,7 @@ def build_run_config(
     stats = report.stats
     return {
         "model": args.model,
+        "model_class": args.model_class,
         "data": {
             "path": str(report.path),
             "records": report.total_records,
@@ -618,6 +633,7 @@ def train(
     from datasets import Dataset
     from peft import LoraConfig, prepare_model_for_kbit_training
     from transformers import (
+        AutoConfig,
         AutoModelForCausalLM,
         AutoTokenizer,
         BitsAndBytesConfig,
@@ -648,6 +664,27 @@ def train(
     if tokenizer.pad_token_id is None:
         tokenizer.pad_token = tokenizer.eos_token
 
+    model_class = config.get("model_class", "auto")
+    if model_class == "auto":
+        model_config = AutoConfig.from_pretrained(
+            model_id, trust_remote_code=True
+        )
+        architecture = (getattr(model_config, "architectures", None) or [""])[0]
+        model_class = (
+            "multimodal"
+            if any(
+                marker in architecture
+                for marker in ("ConditionalGeneration", "Multimodal")
+            )
+            else "causal"
+        )
+    if model_class == "multimodal":
+        from transformers import AutoModelForMultimodalLM
+
+        loader = AutoModelForMultimodalLM
+    else:
+        loader = AutoModelForCausalLM
+
     quantization = config["quantization"]
     use_bf16 = torch.cuda.is_bf16_supported()
     model_dtype = torch.bfloat16 if use_bf16 else torch.float16
@@ -667,7 +704,7 @@ def train(
             ],
         )
 
-    model = AutoModelForCausalLM.from_pretrained(model_id, **model_kwargs)
+    model = loader.from_pretrained(model_id, **model_kwargs)
     if quantization:
         model = prepare_model_for_kbit_training(
             model, use_gradient_checkpointing=True
@@ -799,6 +836,12 @@ def build_parser() -> argparse.ArgumentParser:
         "--model",
         default=DEFAULT_MODEL,
         help=f"base model id (default: {DEFAULT_MODEL})",
+    )
+    parser.add_argument(
+        "--model-class",
+        choices=("auto", "causal", "multimodal"),
+        default="auto",
+        help="auto-detect AutoModelForCausalLM / AutoModelForMultimodalLM",
     )
     parser.add_argument(
         "--qlora",

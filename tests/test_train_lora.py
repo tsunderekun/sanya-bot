@@ -16,6 +16,7 @@ import pytest
 from scripts.finetune.train_lora import (
     DEFAULT_MODEL,
     DEFAULT_TARGET_MODULES,
+    GEMMA_TARGET_MODULES,
     QWEN_TARGET_MODULES,
     build_lora_config,
     build_parser,
@@ -364,6 +365,19 @@ def test_qwen_target_modules(tmp_path: Path) -> None:
         "q_proj",
         "v_proj",
     ]
+
+
+def test_gemma_target_modules(tmp_path: Path) -> None:
+    args = make_args(
+        tmp_path,
+        "--model",
+        "llmfan46/gemma-4-E4B-it-ultra-uncensored-heretic",
+        "--model-class",
+        "multimodal",
+    )
+    lora = build_lora_config(args)
+    assert lora["target_modules"] == list(GEMMA_TARGET_MODULES)
+    assert args.model_class == "multimodal"
 
 
 def test_no_qlora_config(tmp_path: Path) -> None:

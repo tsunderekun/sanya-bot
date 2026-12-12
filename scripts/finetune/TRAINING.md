@@ -175,6 +175,7 @@ python -m scripts.finetune.train_lora \
 | `--data` | обязателен | JSONL или каталог с `train.jsonl` |
 | `--output` | `artifacts/finetune/lfm3-sanya-lora` | каталог адаптера |
 | `--model` | `LiquidAI/LFM3-1.7B` | базовая модель |
+| `--model-class` | `auto` | `auto`, `causal` или `multimodal`; Gemma 4 / Qwen3.5 — multimodal |
 | `--qlora/--no-qlora` | `--qlora` | 4-bit NF4 или 16-bit LoRA |
 | `--epochs` | `2` | эпохи (можно дробное) |
 | `--max-length` | `2048` | максимум токенов на пример |
