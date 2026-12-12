@@ -16,6 +16,7 @@ import pytest
 from scripts.finetune.train_lora import (
     DEFAULT_MODEL,
     DEFAULT_TARGET_MODULES,
+    QWEN_TARGET_MODULES,
     build_lora_config,
     build_parser,
     build_quantization_config,
@@ -349,6 +350,20 @@ def test_qlora_config(tmp_path: Path) -> None:
     assert training["optim"] == "paged_adamw_8bit"
     assert training["max_length"] == 2048
     assert training["gradient_checkpointing"] is True
+
+
+def test_qwen_target_modules(tmp_path: Path) -> None:
+    args = make_args(
+        tmp_path, "--model", "Qwen/Qwen3-4B-Instruct-2507"
+    )
+    lora = build_lora_config(args)
+    assert lora["target_modules"] == list(QWEN_TARGET_MODULES)
+
+    explicit = make_args(tmp_path, "--target-modules", "q_proj, v_proj")
+    assert build_lora_config(explicit)["target_modules"] == [
+        "q_proj",
+        "v_proj",
+    ]
 
 
 def test_no_qlora_config(tmp_path: Path) -> None:

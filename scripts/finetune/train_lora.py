@@ -67,6 +67,31 @@ DEFAULT_TARGET_MODULES = (
     "w2",
     "w3",
 )
+
+# Standard attention + MLP projections for Qwen-family text models.
+QWEN_TARGET_MODULES = (
+    "q_proj",
+    "k_proj",
+    "v_proj",
+    "o_proj",
+    "gate_proj",
+    "up_proj",
+    "down_proj",
+)
+
+
+def resolve_target_modules(
+    model_id: str, raw: str | None
+) -> list[str] | str:
+    """Pick LoRA target modules for the model family or an explicit list."""
+    if raw and raw.strip().lower() != "auto":
+        return [part.strip() for part in raw.split(",") if part.strip()]
+    lowered = (model_id or "").lower()
+    if "lfm3" in lowered:
+        return list(DEFAULT_TARGET_MODULES)
+    if "qwen" in lowered:
+        return list(QWEN_TARGET_MODULES)
+    return "all-linear"
 VALID_ROLES = frozenset({"system", "user", "assistant"})
 
 # Tokenizer-free estimate used only for the report.  Russian is usually
@@ -488,7 +513,9 @@ def build_lora_config(args: argparse.Namespace) -> dict[str, Any]:
         "lora_dropout": 0.05,
         "bias": "none",
         "task_type": "CAUSAL_LM",
-        "target_modules": list(DEFAULT_TARGET_MODULES),
+        "target_modules": resolve_target_modules(
+            args.model, getattr(args, "target_modules", None)
+        ),
     }
 
 
@@ -820,6 +847,11 @@ def build_parser() -> argparse.ArgumentParser:
         type=_positive_int,
         default=DEFAULT_LORA_ALPHA,
         help=f"LoRA alpha (default: {DEFAULT_LORA_ALPHA})",
+    )
+    parser.add_argument(
+        "--target-modules",
+        default="auto",
+        help="comma-separated LoRA target modules, or 'auto' by model family",
     )
     parser.add_argument(
         "--seed",

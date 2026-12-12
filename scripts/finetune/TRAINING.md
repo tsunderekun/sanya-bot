@@ -183,6 +183,7 @@ python -m scripts.finetune.train_lora \
 | `--lr` | `2e-4` | learning rate |
 | `--lora-r` | `16` | ранг LoRA |
 | `--lora-alpha` | `32` | alpha LoRA |
+| `--target-modules` | `auto` | модули LoRA; `auto` = LFM3/Qwen по имени модели, иначе `all-linear` |
 | `--seed` | `42` | seed обучения |
 | `--dry-run` | — | печать конфига и выход |
 | `--validate-only` | — | только валидация данных |
