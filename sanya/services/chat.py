@@ -139,6 +139,10 @@ _KENT_NAMES = re.compile(
     r"кунецк\w*|спермер\w*)\b",
     re.I,
 )
+_VITYA_MENTION = re.compile(
+    r"(?<!\w)(?:витя|витёк|витек|витька|витьку|витьком|витьке|вити|вите|витю)(?!\w)",
+    re.I,
+)
 _OWN_HARDWARE_QUESTION = re.compile(
     r"(?:x99|х99|x79|х79|2690v4|(?<!\d)2690(?!\d)|s23\s*ultra|\bultra\b|"
     r"\bкит\w*\b[^\n]{0,40}(?:x99|х99|2690)|"
@@ -687,32 +691,38 @@ async def process_chat_message(
         (force_search_query or (explicit[1] if explicit else "")) if can_search else ""
     )
 
-    if re.search(
-        r"(?i)(?:почему|зачем|чего).{0,30}меня.{0,20}Сан(?:ей|ёй)|не\s+называй\s+меня\s+Сан",
-        query_text,
-    ):
-        await send_answer("Сорян, больше не буду")
-        return
-    if re.search(
-        r"(?i)спермер.{0,30}(?:это\s+ты|ты\s+или\s+витя)",
-        query_text,
-    ):
-        await send_answer("Спермер — это я, Саня")
-        return
-    if re.search(r"(?i)вит\w*", query_text) and re.search(
-        r"(?i)3070\s*ti", query_text
-    ):
-        await send_answer("У Вити Palit GamingPro 3070 Ti, ~290 Вт")
-        return
-    if re.search(r"(?i)вит\w*", query_text) and re.search(r"(?i)8700", query_text):
-        await send_answer("8700 — не Витькина сборка, это кит/мутант по касательной")
-        return
-    if re.search(
-        r"(?i)где\s+работаешь|кем\s+работаешь|в\s+офисе|твоя\s+работа",
-        query_text,
-    ):
-        await send_answer("Нигде не работаю, живу на пенсию, ремонты и перекуп")
-        return
+    canned_chat = (
+        mode is Mode.CHAT
+        and plain_chat
+        and not (force_search_query or force_gpu_query)
+    )
+    if canned_chat:
+        if re.search(
+            r"(?i)(?:почему|зачем|чего).{0,30}меня.{0,20}Сан(?:ей|ёй)|не\s+называй\s+меня\s+Сан",
+            query_text,
+        ):
+            await send_answer("Сорян, больше не буду")
+            return
+        if re.search(
+            r"(?i)спермер.{0,30}(?:это\s+ты|ты\s+или\s+витя)",
+            query_text,
+        ):
+            await send_answer("Спермер — это я, Саня")
+            return
+        if _VITYA_MENTION.search(query_text) and re.search(
+            r"(?i)3070\s*ti", query_text
+        ):
+            await send_answer("У Вити Palit GamingPro 3070 Ti, ~290 Вт")
+            return
+        if _VITYA_MENTION.search(query_text) and re.search(r"(?i)8700", query_text):
+            await send_answer("8700 — не Витькина сборка, это кит/мутант по касательной")
+            return
+        if re.search(
+            r"(?i)где\s+работаешь|кем\s+работаешь|в\s+офисе|твоя\s+работа",
+            query_text,
+        ):
+            await send_answer("Нигде не работаю, живу на пенсию, ремонты и перекуп")
+            return
 
     stop_typing = asyncio.Event()
     typing_task = asyncio.create_task(keep_typing(bot, chat_id, stop_typing))

@@ -285,6 +285,9 @@ def merge_self_runs(
             following = messages[cursor]
             if following.sender_id != self_id:
                 break
+            # Answers to different messages must stay separate examples.
+            if following.reply_to != run[0].reply_to:
+                break
             previous = run[-1]
             gap = (following.date - previous.date).total_seconds()
             if gap > max_gap:

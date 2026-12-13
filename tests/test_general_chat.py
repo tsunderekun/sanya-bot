@@ -212,6 +212,35 @@ class ChatContextTests(unittest.IsolatedAsyncioTestCase):
                 self.assertEqual(llm.generate.await_count, 2)
                 self.assertEqual(send.await_args.args[3], joke)
 
+    async def test_office_word_in_code_request_does_not_hit_canned_answer(self):
+        code = "def inventory(items):\n    return len(items)"
+        with tempfile.TemporaryDirectory() as root:
+            async with Database(Path(root) / "code.db") as db:
+                bot = SimpleNamespace(get_me=AsyncMock(return_value=SimpleNamespace(
+                    id=9, username="ponyeb228_bot",
+                )))
+                llm = SimpleNamespace(generate=AsyncMock(return_value=code))
+                message = SimpleNamespace(
+                    chat=SimpleNamespace(id=1, type="private"), message_id=2,
+                    from_user=SimpleNamespace(id=42, username="kent"),
+                    text="Python: учёт компьютеров в офисе",
+                    caption=None, photo=None, sticker=None, reply_to_message=None,
+                )
+                with (
+                    patch("sanya.services.chat.send_burst_messages", AsyncMock(return_value=[3])) as send,
+                    patch("sanya.services.chat.keep_typing", AsyncMock()),
+                    patch("sanya.services.chat.lookup_snippets", AsyncMock(return_value="")),
+                ):
+                    await process_chat_message(
+                        message,
+                        bot,
+                        force_generation=(Mode.CODE, message.text),
+                        db=db,
+                        llm=llm,
+                    )
+                self.assertGreaterEqual(llm.generate.await_count, 1)
+                self.assertNotIn("Нигде не работаю", send.await_args.args[3])
+
     async def test_joke_advice_is_trimmed_when_retry_repeats_it(self):
         joke = "Твои принтеры — это перфекционисты в области белых пятен"
         advice = (

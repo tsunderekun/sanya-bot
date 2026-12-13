@@ -1,6 +1,7 @@
 import json
 import tempfile
 import unittest
+from datetime import datetime, timedelta, timezone
 from pathlib import Path
 from types import SimpleNamespace
 from unittest.mock import AsyncMock, patch
@@ -21,6 +22,11 @@ def _set_created_at(repo, chat_id, message_id, created_at):
             "UPDATE messages SET created_at = ? WHERE chat_id = ? AND message_id = ?",
             (created_at, chat_id, message_id),
         )
+
+
+def _ago(hours: float) -> str:
+    moment = datetime.now(timezone.utc) - timedelta(hours=hours)
+    return moment.strftime("%Y-%m-%d %H:%M:%S")
 
 
 class DialogueContextTests(unittest.IsolatedAsyncioTestCase):
@@ -239,14 +245,21 @@ class DialogueContextTests(unittest.IsolatedAsyncioTestCase):
         await self.user_turn(-100, 3, 42, "Новый вопрос")
         await self.answer(-100, [4], 3, "Новый ответ")
         for mid in (1, 2):
-            await self.db.run(_set_created_at, -100, mid, "2026-01-01 10:00:00")
+            await self.db.run(_set_created_at, -100, mid, _ago(48))
         for mid in (3, 4):
-            await self.db.run(_set_created_at, -100, mid, "2026-01-01 17:00:00")
+            await self.db.run(_set_created_at, -100, mid, _ago(1))
         with patch("sanya.repository.SESSION_IDLE_HOURS", 6):
             rows = await self.db.run(Repository.get_dialogue_rows, -100, 42, 5)
         self.assertEqual(
             [row["content"] for row in rows], ["Новый вопрос", "Новый ответ"]
         )
+
+    async def test_stale_single_message_does_not_leak_into_new_session(self):
+        await self.user_turn(-100, 1, 42, "Вопрос двухдневной давности")
+        await self.db.run(_set_created_at, -100, 1, _ago(48))
+        with patch("sanya.repository.SESSION_IDLE_HOURS", 6):
+            rows = await self.db.run(Repository.get_dialogue_rows, -100, 42, 2)
+        self.assertEqual(rows, [])
 
     async def test_short_gap_keeps_the_whole_dialogue(self):
         await self.user_turn(-100, 1, 42, "Первый вопрос")
@@ -254,9 +267,9 @@ class DialogueContextTests(unittest.IsolatedAsyncioTestCase):
         await self.user_turn(-100, 3, 42, "Второй вопрос")
         await self.answer(-100, [4], 3, "Второй ответ")
         for mid in (1, 2):
-            await self.db.run(_set_created_at, -100, mid, "2026-01-01 16:00:00")
+            await self.db.run(_set_created_at, -100, mid, _ago(2))
         for mid in (3, 4):
-            await self.db.run(_set_created_at, -100, mid, "2026-01-01 17:00:00")
+            await self.db.run(_set_created_at, -100, mid, _ago(0.5))
         with patch("sanya.repository.SESSION_IDLE_HOURS", 6):
             rows = await self.db.run(Repository.get_dialogue_rows, -100, 42, 5)
         self.assertEqual(

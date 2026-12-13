@@ -1434,7 +1434,22 @@ class Repository:
                 rows.append(answer)
         rows = sorted(rows, key=lambda row: (row["message_id"], row["id"]))[-limit:]
         idle_hours = SESSION_IDLE_HOURS if idle_hours is None else idle_hours
-        if idle_hours <= 0 or len(rows) < 2:
+        if idle_hours <= 0 or not rows:
+            return rows
+        # The current request is brand new: compare it with the newest stored
+        # row, otherwise a dialogue from days ago leaks into the new session.
+        newest_at = _parse_created_at(rows[-1])
+        if newest_at is not None:
+            now = datetime.now(timezone.utc)
+            if newest_at.tzinfo is None:
+                newest_at = newest_at.replace(tzinfo=timezone.utc)
+            try:
+                idle = (now - newest_at).total_seconds()
+            except TypeError:
+                idle = 0.0
+            if idle > idle_hours * 3600:
+                return []
+        if len(rows) < 2:
             return rows
         # Walk from the newest row back and drop the whole older session at the
         # first pause longer than the boundary. An unparseable timestamp is kept
@@ -1558,13 +1573,33 @@ class Repository:
             is not None
         )
 
-    def mark_message_processed(self, chat_id: int, message_id: int) -> None:
+    def mark_message_processed(
+        self, chat_id: int, message_id: int, status: str = "pending"
+    ) -> None:
         with self.connection as conn:
             conn.execute(
-                "INSERT INTO processed_messages (chat_id, message_id) VALUES (?, ?) "
-                "ON CONFLICT(chat_id, message_id) DO NOTHING",
+                "INSERT INTO processed_messages (chat_id, message_id, status) "
+                "VALUES (?, ?, ?) "
+                "ON CONFLICT(chat_id, message_id) DO UPDATE SET "
+                "status = excluded.status, processed_at = CURRENT_TIMESTAMP",
+                (chat_id, message_id, status),
+            )
+
+    def mark_message_completed(self, chat_id: int, message_id: int) -> None:
+        with self.connection as conn:
+            conn.execute(
+                "UPDATE processed_messages "
+                "SET status = 'done', processed_at = CURRENT_TIMESTAMP "
+                "WHERE chat_id = ? AND message_id = ?",
                 (chat_id, message_id),
             )
+
+    def clear_pending_processed_messages(self) -> int:
+        """Drop pending marks left by a killed worker so Telegram can redeliver."""
+        with self.connection as conn:
+            return conn.execute(
+                "DELETE FROM processed_messages WHERE status = 'pending'"
+            ).rowcount
 
     def unmark_message_processed(self, chat_id: int, message_id: int) -> None:
         with self.connection as conn:

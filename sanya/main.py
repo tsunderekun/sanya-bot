@@ -117,6 +117,8 @@ async def main():
         await db.run(
             Repository.prune_processed_messages, PROCESSED_MESSAGES_TTL_DAYS
         )
+        # Pending marks belong to queue items lost with the previous process.
+        await db.run(Repository.clear_pending_processed_messages)
         llm = Ollama(client)
         try:
             override = MODEL_OVERRIDE_PATH.read_text(encoding="utf-8").strip()
@@ -135,7 +137,10 @@ async def main():
                 image_generation = ImageGeneration(flux, db, llm)
             except ValueError:
                 logging.warning("Image generation disabled: invalid Workers AI configuration")
-        requests = RequestQueue(search=lookup_search_evidence if ENABLE_WEB_SEARCH else None)
+        requests = RequestQueue(
+            search=lookup_search_evidence if ENABLE_WEB_SEARCH else None,
+            db=db,
+        )
         meme_precache = memes.MemePrecache()
         voice = PiperVoiceReplies(Path(PIPER_MODEL_PATH)) if PIPER_MODEL_PATH else None
         process = partial(process_chat_message, bot=bot, db=db, llm=llm, voice=voice)

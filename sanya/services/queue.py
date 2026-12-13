@@ -9,6 +9,7 @@ from aiogram.types import Message
 
 from ..config import ADMIN_IDS, MAX_QUEUE_SIZE, USER_COOLDOWN_SECONDS
 from ..intent import OS_COMMAND_REQUEST_PATTERN, PROMPT_INJECTION_PATTERN, Mode
+from ..repository import Repository
 from .search import SearchEvidence
 
 logger = logging.getLogger(__name__)
@@ -62,9 +63,14 @@ class Request:
 
 
 class RequestQueue:
-    def __init__(self, search: Callable[[str], Awaitable[SearchEvidence]] | None = None):
+    def __init__(
+        self,
+        search: Callable[[str], Awaitable[SearchEvidence]] | None = None,
+        db=None,
+    ):
         self._queue: asyncio.Queue[Request] = asyncio.Queue(maxsize=max(1, MAX_QUEUE_SIZE))
         self._search = search
+        self._db = db
         self._search_slots = asyncio.Semaphore(2)
         self._search_tasks: set[asyncio.Task[SearchEvidence]] = set()
         self._last_request: dict[int, float] = {}
@@ -178,6 +184,22 @@ class RequestQueue:
                 if item.prefetched_search is not None and not item.prefetched_search.done():
                     item.prefetched_search.cancel()
                 self._queue.task_done()
+                if self._db is not None:
+                    try:
+                        if outcome == "ok":
+                            await self._db.run(
+                                Repository.mark_message_completed,
+                                item.message.chat.id,
+                                item.message.message_id,
+                            )
+                        elif outcome == "error":
+                            await self._db.run(
+                                Repository.unmark_message_processed,
+                                item.message.chat.id,
+                                item.message.message_id,
+                            )
+                    except Exception:
+                        logger.exception("Не удалось обновить отметку обработанного сообщения")
                 logger.info(
                     "request_queue kind=%s outcome=%s wait_ms=%.1f processing_ms=%.1f",
                     item.kind,

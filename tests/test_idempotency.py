@@ -33,6 +33,29 @@ class ProcessedMessagesRepositoryTests(unittest.IsolatedAsyncioTestCase):
             await self.db.run(Repository.is_message_processed, -1001, 42)
         )
 
+    async def test_pending_marks_are_cleared_but_completed_survive(self):
+        await self.db.run(Repository.mark_message_processed, -1001, 1)
+        await self.db.run(Repository.mark_message_processed, -1001, 2)
+        await self.db.run(Repository.mark_message_completed, -1001, 2)
+
+        # A pending mark still blocks a duplicate delivery during the run.
+        self.assertTrue(
+            await self.db.run(Repository.is_message_processed, -1001, 1)
+        )
+        self.assertTrue(
+            await self.db.run(Repository.is_message_processed, -1001, 2)
+        )
+
+        self.assertEqual(
+            await self.db.run(Repository.clear_pending_processed_messages), 1
+        )
+        self.assertFalse(
+            await self.db.run(Repository.is_message_processed, -1001, 1)
+        )
+        self.assertTrue(
+            await self.db.run(Repository.is_message_processed, -1001, 2)
+        )
+
     async def test_prune_removes_only_entries_older_than_ttl(self):
         await self.db.run(Repository.mark_message_processed, -1001, 1)
         await self.db.run(Repository.mark_message_processed, -1001, 2)

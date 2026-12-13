@@ -8,6 +8,45 @@ from sanya.services.search import SearchEvidence
 
 
 class RequestQueueTests(unittest.IsolatedAsyncioTestCase):
+    async def test_queue_marks_done_and_unmarks_failed_requests(self):
+        calls = []
+
+        class FakeDB:
+            async def run(self, fn, *args):
+                calls.append((fn.__name__, args))
+                return None
+
+        first = SimpleNamespace(
+            from_user=SimpleNamespace(id=1),
+            chat=SimpleNamespace(id=-100),
+            message_id=5,
+            text="ok",
+        )
+        second = SimpleNamespace(
+            from_user=SimpleNamespace(id=2),
+            chat=SimpleNamespace(id=-100),
+            message_id=6,
+            text="boom",
+        )
+
+        async def process(*, message, **kwargs):
+            if message is second:
+                raise RuntimeError("boom")
+
+        queue = RequestQueue(db=FakeDB())
+        await queue.enqueue(first)
+        await queue.enqueue(second)
+        worker = asyncio.create_task(queue.work(process))
+        try:
+            await asyncio.wait_for(queue._queue.join(), 2)
+        finally:
+            worker.cancel()
+            await asyncio.gather(worker, return_exceptions=True)
+            await queue.close()
+
+        self.assertIn(("mark_message_completed", (-100, 5)), calls)
+        self.assertIn(("unmark_message_processed", (-100, 6)), calls)
+
     async def test_search_prefetch_overlaps_chat_but_keeps_reply_order_and_cooldown(self):
         started = asyncio.Event()
         release = asyncio.Event()

@@ -223,9 +223,19 @@ def initialize(conn):
             chat_id INTEGER NOT NULL,
             message_id INTEGER NOT NULL,
             processed_at TEXT NOT NULL DEFAULT CURRENT_TIMESTAMP,
+            status TEXT NOT NULL DEFAULT 'done',
             PRIMARY KEY (chat_id, message_id)
         )
     """)
+    # Older databases have no status column; pending marks are replayed after
+    # a crash, done marks block a redelivery.
+    processed_columns = {
+        row[1] for row in conn.execute("PRAGMA table_info(processed_messages)")
+    }
+    if "status" not in processed_columns:
+        conn.execute(
+            "ALTER TABLE processed_messages ADD COLUMN status TEXT NOT NULL DEFAULT 'done'"
+        )
     conn.execute(
         "CREATE INDEX IF NOT EXISTS idx_processed_messages_at "
         "ON processed_messages(processed_at)"

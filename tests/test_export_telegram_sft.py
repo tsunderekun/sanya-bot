@@ -186,6 +186,21 @@ class MergeTests(unittest.TestCase):
         )
         self.assertEqual(result.stats["targets"]["merged"], 1)
 
+    def test_replies_to_different_messages_are_not_merged(self):
+        raw = [
+            msg(1, "2025-01-01T10:00:00", "Какого цвета?"),
+            msg(2, "2025-01-01T10:00:30", "Во сколько?"),
+            self_msg(3, "2025-01-01T10:01:00", "Тёмно-синего", reply_to_message_id=1),
+            self_msg(4, "2025-01-01T10:01:10", "В одиннадцать", reply_to_message_id=2),
+        ]
+        result = build(raw, context=2)
+
+        self.assertEqual(
+            [example.completion for example in result.examples],
+            ["Тёмно-синего", "В одиннадцать"],
+        )
+        self.assertEqual(result.stats["targets"]["merged"], 0)
+
     def test_gap_larger_than_limit_is_not_merged(self):
         raw = [
             msg(1, "2025-01-01T10:00:00", "begin the real context here"),
