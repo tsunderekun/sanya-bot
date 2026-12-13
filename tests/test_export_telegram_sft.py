@@ -234,6 +234,46 @@ class MergeTests(unittest.TestCase):
         self.assertEqual(result.stats["targets"]["merged"], 0)
 
 
+class ReplyTests(unittest.TestCase):
+    def test_replied_message_is_placed_last_in_prompt(self):
+        raw = [
+            msg(1, "2025-01-01T10:00:00", "старое сообщение про принтер и бумагу"),
+            msg(2, "2025-01-01T10:01:00", "другое сообщение в истории"),
+            self_msg(3, "2025-01-01T10:02:00", "отвечаю на старое про бумагу", reply_to_message_id=1),
+        ]
+        result = build(raw, context=1)
+
+        prompt = result.examples[0].prompt
+        self.assertIn("старое сообщение про принтер и бумагу", prompt)
+        self.assertNotIn("другое сообщение в истории", prompt)
+        self.assertEqual(result.stats["targets"]["reply"], 1)
+
+    def test_reply_to_own_message_is_dropped(self):
+        raw = [
+            msg(1, "2025-01-01T10:00:00", "begin the real context here"),
+            self_msg(2, "2025-01-01T10:01:00", "первое сообщение про плату"),
+            self_msg(3, "2025-01-01T10:02:00", "второе сообщение про плату", reply_to_message_id=2),
+        ]
+        result = build(raw, context=1, merge_gap=0)
+
+        self.assertEqual(
+            [example.completion for example in result.examples],
+            ["первое сообщение про плату"],
+        )
+        self.assertEqual(result.stats["targets"]["self_reply"], 1)
+
+    def test_quoted_reply_is_rendered_in_context(self):
+        raw = [
+            msg(1, "2025-01-01T10:00:00", "оригинал про видюху"),
+            msg(2, "2025-01-01T10:01:00", "ответ на оригинал", reply_to_message_id=1),
+            self_msg(3, "2025-01-01T10:02:00", "реакция на ответ про видюху"),
+        ]
+        result = build(raw, context=2)
+
+        prompt = result.examples[0].prompt
+        self.assertIn('(в ответ на Аня: "оригинал про видюху")', prompt)
+
+
 class SplitTests(unittest.TestCase):
     def test_chronological_split_with_explicit_boundaries(self):
         raw = [

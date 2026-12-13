@@ -87,6 +87,7 @@ class Message:
     forwarded: bool = False
     media: bool = False
     service: bool = False
+    reply_to: int | None = None
 
 
 @dataclass(frozen=True)
@@ -182,6 +183,7 @@ def parse_message(raw: Mapping[str, Any]) -> Message:
     """Normalize a raw export object without applying content filters."""
     raw_type = raw.get("type")
     message_id = raw.get("id")
+    reply_to = raw.get("reply_to_message_id")
     return Message(
         id=message_id if isinstance(message_id, int) else None,
         date=parse_date(raw),
@@ -191,6 +193,7 @@ def parse_message(raw: Mapping[str, Any]) -> Message:
         forwarded=bool(raw.get("forwarded_from") or raw.get("forwarded_from_id")),
         media=any(key in raw for key in ("photo", "file", "media_type")),
         service=raw_type != "message",
+        reply_to=reply_to if isinstance(reply_to, int) else None,
     )
 
 
@@ -330,6 +333,8 @@ def _process_source(
     targets_short = 0
     targets_duplicate = 0
     targets_no_context = 0
+    targets_self_reply = 0
+    targets_reply = 0
 
     cleaned_messages: list[Message] = []
     for message in messages:
@@ -356,13 +361,30 @@ def _process_source(
     merged_messages, merged_runs = merge_self_runs(
         cleaned_messages, self_id, merge_gap, max_merged_chars
     )
+    by_id = {item.id: item for item in cleaned_messages if item.id is not None}
+
+    def with_quote(item: Message) -> Message:
+        """Render a context line with the message it replies to."""
+        quoted = by_id.get(item.reply_to) if item.reply_to else None
+        if quoted is None or not quoted.text:
+            return item
+        snippet = quoted.text.replace("\n", " ")[:120]
+        return replace(
+            item,
+            text=f'(в ответ на {quoted.sender_name}: "{snippet}") {item.text}',
+        )
 
     for message in merged_messages:
         if message.sender_id != self_id:
-            history.append(message)
+            history.append(with_quote(message))
             continue
 
         targets_total += 1
+        replied = by_id.get(message.reply_to) if message.reply_to else None
+        if replied is not None and replied.sender_id == self_id:
+            targets_self_reply += 1
+            history.append(message)
+            continue
         if len(message.text) < min_chars:
             targets_short += 1
             history.append(message)
@@ -375,6 +397,15 @@ def _process_source(
         seen.add(key)
 
         context_messages = history[-context:]
+        if replied is not None:
+            targets_reply += 1
+            remaining = [
+                item for item in context_messages if item.id != replied.id
+            ]
+            context_messages = (
+                remaining[-(context - 1) :] if context > 1 else []
+            )
+            context_messages.append(with_quote(replied))
         if not context_messages:
             targets_no_context += 1
             history.append(message)
@@ -400,6 +431,8 @@ def _process_source(
         "targets_duplicate": targets_duplicate,
         "targets_no_context": targets_no_context,
         "targets_merged": merged_runs,
+        "targets_self_reply": targets_self_reply,
+        "targets_reply": targets_reply,
     }
 
 
@@ -449,6 +482,8 @@ def build_examples(
     targets_duplicate = processed["targets_duplicate"]
     targets_no_context = processed["targets_no_context"]
     targets_merged = processed["targets_merged"]
+    targets_self_reply = processed["targets_self_reply"]
+    targets_reply = processed["targets_reply"]
 
     available = Counter(example.split for example in examples)
     kept = examples
@@ -490,6 +525,8 @@ def build_examples(
             "duplicate": targets_duplicate,
             "no_context": targets_no_context,
             "merged": targets_merged,
+            "self_reply": targets_self_reply,
+            "reply": targets_reply,
             "kept": len(kept),
         },
         "splits": splits,
@@ -555,6 +592,8 @@ def build_examples_multi(
     targets_duplicate = 0
     targets_no_context = 0
     targets_merged = 0
+    targets_self_reply = 0
+    targets_reply = 0
     for parsed in parsed_sources:
         processed = _process_source(
             parsed,
@@ -576,6 +615,8 @@ def build_examples_multi(
         targets_duplicate += processed["targets_duplicate"]
         targets_no_context += processed["targets_no_context"]
         targets_merged += processed["targets_merged"]
+        targets_self_reply += processed["targets_self_reply"]
+        targets_reply += processed["targets_reply"]
 
     examples.sort(key=lambda example: (example.date, example.split))
     available = Counter(example.split for example in examples)
@@ -619,6 +660,8 @@ def build_examples_multi(
             "duplicate": targets_duplicate,
             "no_context": targets_no_context,
             "merged": targets_merged,
+            "self_reply": targets_self_reply,
+            "reply": targets_reply,
             "kept": len(kept),
         },
         "splits": splits,
