@@ -32,6 +32,7 @@ class FilterOptions:
     min_user_chars: int = 10
     sanya_marker: str = DEFAULT_SANYA_MARKER
     self_aliases: tuple[str, ...] = DEFAULT_SELF_ALIASES
+    drop_substrings: tuple[str, ...] = ()
     instruction_ratio: float = 0.2
     seed: int = 42
 
@@ -45,6 +46,7 @@ class FilterStats:
     dropped_few_words: int = 0
     dropped_short_user: int = 0
     dropped_self_continuation: int = 0
+    dropped_blacklisted: int = 0
     dropped_duplicate: int = 0
     kept_sanya: int = 0
     kept_instructions: int = 0
@@ -60,6 +62,7 @@ class FilterStats:
             "dropped_few_words": self.dropped_few_words,
             "dropped_short_user": self.dropped_short_user,
             "dropped_self_continuation": self.dropped_self_continuation,
+            "dropped_blacklisted": self.dropped_blacklisted,
             "dropped_duplicate": self.dropped_duplicate,
             "kept_sanya": self.kept_sanya,
             "kept_instructions": self.kept_instructions,
@@ -125,6 +128,11 @@ def check_sanya_row(
         return "short_user"
     if ends_with_self(question, options.self_aliases):
         return "self_continuation"
+    folded = answer.casefold()
+    if any(
+        needle.casefold() in folded for needle in options.drop_substrings
+    ):
+        return "blacklisted"
     return None
 
 
@@ -172,6 +180,9 @@ def filter_records(
             continue
         if reason == "self_continuation":
             stats.dropped_self_continuation += 1
+            continue
+        if reason == "blacklisted":
+            stats.dropped_blacklisted += 1
             continue
         key = (
             normalize(last_content(messages, "user")),
@@ -221,6 +232,11 @@ def build_parser() -> argparse.ArgumentParser:
         help="имена, которыми Саня подписан в истории (через запятую)",
     )
     parser.add_argument(
+        "--drop-substring",
+        default="",
+        help="выбросить ответы, содержащие любую из подстрок (через запятую)",
+    )
+    parser.add_argument(
         "--instruction-ratio",
         type=float,
         default=0.2,
@@ -261,6 +277,9 @@ def main(argv: list[str] | None = None) -> int:
             for alias in args.self_aliases.split(",")
             if alias.strip()
         ),
+        drop_substrings=tuple(
+            item.strip() for item in args.drop_substring.split(",") if item.strip()
+        ),
         instruction_ratio=args.instruction_ratio,
         seed=args.seed,
     )
@@ -281,6 +300,7 @@ def main(argv: list[str] | None = None) -> int:
         f"few_words={stats.dropped_few_words} "
         f"short_user={stats.dropped_short_user} "
         f"self_continuation={stats.dropped_self_continuation} "
+        f"blacklisted={stats.dropped_blacklisted} "
         f"duplicate={stats.dropped_duplicate}"
     )
     print(f"completion chars: {stats.as_dict()['completion_chars']}")

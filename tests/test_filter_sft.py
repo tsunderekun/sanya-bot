@@ -129,6 +129,22 @@ def test_deduplicates_rows() -> None:
     assert len(kept) == 1
 
 
+def test_drops_blacklisted_answers() -> None:
+    records = [
+        sanya("Ты че ебанько, я такое не читаю вообще"),
+        sanya("Нормальный ответ без запрещённых фраз, всё ок"),
+    ]
+
+    kept, stats = filter_records(
+        records, FilterOptions(drop_substrings=("ты че ебанько",))
+    )
+
+    assert stats.dropped_blacklisted == 1
+    assert [row["messages"][-1]["content"] for row in kept] == [
+        "Нормальный ответ без запрещённых фраз, всё ок"
+    ]
+
+
 def test_instructions_are_kept_and_subsampled() -> None:
     records = [sanya("Проверь драйвер, у меня так же было, потом картридж сдох")]
     records += [instruction(f"Ответ номер {number}, длинный и содержательный.") for number in range(10)]

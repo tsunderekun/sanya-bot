@@ -84,9 +84,15 @@ def generate(
     chat_fn=chat,
     on_result=None,
     skip: set[str] | None = None,
+    teacher_suffix: str = "",
+    train_system_prompt: str | None = None,
 ) -> list[dict[str, object]]:
     rows: list[dict[str, object]] = []
     skip = skip or set()
+    teacher_system = (
+        f"{system_prompt}\n\n{teacher_suffix}" if teacher_suffix else system_prompt
+    )
+    stored_system = train_system_prompt or system_prompt
     for index, prompt in enumerate(prompts, start=1):
         if prompt in skip:
             continue
@@ -94,7 +100,7 @@ def generate(
             base_url=base_url,
             model=model,
             messages=(
-                {"role": "system", "content": system_prompt},
+                {"role": "system", "content": teacher_system},
                 {"role": "user", "content": prompt},
             ),
             seed=seed,
@@ -112,7 +118,7 @@ def generate(
             answer = answer[:max_chars].rsplit(" ", 1)[0]
         row = {
             "messages": [
-                {"role": "system", "content": system_prompt},
+                {"role": "system", "content": stored_system},
                 {"role": "user", "content": prompt},
                 {"role": "assistant", "content": answer},
             ]
@@ -147,6 +153,23 @@ def build_parser() -> argparse.ArgumentParser:
         type=Path,
         default=None,
         help="файл с system prompt (по умолчанию production chat prompt)",
+    )
+    parser.add_argument(
+        "--teacher-suffix",
+        default="",
+        help="доп. инструкции только для учителя (в датасет не попадают)",
+    )
+    parser.add_argument(
+        "--teacher-suffix-file",
+        type=Path,
+        default=None,
+        help="файл с доп. инструкциями для учителя",
+    )
+    parser.add_argument(
+        "--train-system-prompt",
+        type=Path,
+        default=None,
+        help="system prompt, который сохраняется в датасет (по умолчанию = --system-prompt)",
     )
     parser.add_argument(
         "--resume",
@@ -196,6 +219,25 @@ def main(argv: list[str] | None = None) -> int:
     selected = pick_prompts(prompts, args.limit, args.seed)
     print(f"prompts: {len(selected)} (of {len(prompts)}), skip: {len(skip)}")
 
+    train_system = system_prompt
+    if args.train_system_prompt is not None:
+        try:
+            train_system = (
+                args.train_system_prompt.read_text(encoding="utf-8").strip()
+            )
+        except OSError as exc:
+            print(f"error: {exc}", file=sys.stderr)
+            return 1
+    teacher_suffix = args.teacher_suffix
+    if args.teacher_suffix_file is not None:
+        try:
+            teacher_suffix = (
+                args.teacher_suffix_file.read_text(encoding="utf-8").strip()
+            )
+        except OSError as exc:
+            print(f"error: {exc}", file=sys.stderr)
+            return 1
+
     args.output.parent.mkdir(parents=True, exist_ok=True)
     handle = args.output.open("a" if args.resume else "w", encoding="utf-8")
     written = 0
@@ -221,6 +263,8 @@ def main(argv: list[str] | None = None) -> int:
             options={"temperature": args.temperature, "num_predict": 400},
             on_result=on_result,
             skip=skip,
+            teacher_suffix=teacher_suffix,
+            train_system_prompt=train_system,
         )
     finally:
         handle.close()
