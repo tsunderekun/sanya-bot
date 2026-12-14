@@ -116,7 +116,14 @@ async def cmd_clear(message: types.Message, db: Database, requests=None):
     if count is None:
         await message.reply("Не удалось очистить историю")
         return
-    dropped = requests.drop_chat(message.chat.id) if requests is not None else 0
+    dropped = 0
+    if requests is not None:
+        drop_chat = getattr(requests, "drop_chat", None)
+        if callable(drop_chat):
+            dropped = drop_chat(message.chat.id)
+        bump_chat = getattr(requests, "bump_chat", None)
+        if callable(bump_chat):
+            bump_chat(message.chat.id)
     suffix = (
         f" Ещё снял из очереди {dropped} неотвеченных." if dropped else ""
     )

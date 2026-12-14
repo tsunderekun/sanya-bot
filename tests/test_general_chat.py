@@ -1,3 +1,4 @@
+import asyncio
 import json
 import sqlite3
 import tempfile
@@ -227,6 +228,68 @@ class GeneralChatTests(unittest.TestCase):
 
 
 class ChatContextTests(unittest.IsolatedAsyncioTestCase):
+    async def test_clear_during_generation_drops_in_flight_answer_and_history(self):
+        from sanya.services.queue import EnqueueResult, RequestQueue
+
+        with tempfile.TemporaryDirectory() as root:
+            async with Database(Path(root) / "inflight.db") as db:
+                queue = RequestQueue()
+                message = SimpleNamespace(
+                    chat=SimpleNamespace(id=1, type="private"),
+                    message_id=2,
+                    from_user=SimpleNamespace(id=42, username="kent"),
+                    text="Как дела?",
+                    caption=None,
+                    photo=None,
+                    sticker=None,
+                    reply_to_message=None,
+                )
+                bot = SimpleNamespace(
+                    get_me=AsyncMock(
+                        return_value=SimpleNamespace(id=9, username="ponyeb228_bot")
+                    ),
+                    send_chat_action=AsyncMock(),
+                )
+
+                async def generate(*args, **kwargs):
+                    await db.run(Repository.clear_history, 1)
+                    queue.bump_chat(1)
+                    return "нормально"
+
+                llm = SimpleNamespace(generate=AsyncMock(side_effect=generate))
+                with (
+                    patch(
+                        "sanya.services.chat.send_burst_messages",
+                        AsyncMock(return_value=[10]),
+                    ) as send,
+                    patch("sanya.services.chat.keep_typing", AsyncMock()),
+                    patch(
+                        "sanya.services.chat.lookup_snippets",
+                        AsyncMock(return_value=""),
+                    ),
+                ):
+                    self.assertIs(
+                        await queue.enqueue(message), EnqueueResult.ACCEPTED
+                    )
+
+                    async def process(**kwargs):
+                        await process_chat_message(bot=bot, db=db, llm=llm, **kwargs)
+
+                    worker = asyncio.create_task(queue.work(process))
+                    try:
+                        await asyncio.wait_for(queue._queue.join(), 2)
+                    finally:
+                        worker.cancel()
+                        await asyncio.gather(worker, return_exceptions=True)
+                        await queue.close()
+
+                llm.generate.assert_awaited_once()
+                send.assert_not_awaited()
+                stored, _ = await db.run(
+                    Repository.get_recent_messages, 1, False
+                )
+                self.assertEqual(stored, [])
+
     async def test_topic_boundary_excludes_old_turns_but_keeps_new_followup(self):
         joke = "Что сказал один лифт другому? — Поднимайся"
         with tempfile.TemporaryDirectory() as root:

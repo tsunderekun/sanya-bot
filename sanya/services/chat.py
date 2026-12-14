@@ -273,10 +273,16 @@ async def process_chat_message(
     force_generation: tuple[Mode, str] | None = None,
     prompt_idea: bool = False,
     custom_trigger: bool = False,
+    is_active: Callable[[], bool] | None = None,
     db: Database,
     llm: Ollama,
     voice: PiperVoiceReplies | None = None,
 ):
+    def active() -> bool:
+        return is_active is None or bool(is_active())
+
+    if not active():
+        return
     if not message.from_user:
         return
     if (
@@ -484,6 +490,8 @@ async def process_chat_message(
                 previous = help_context(rows, username=bot_user.username)
             if previous or help_kind(clean_text):
                 question = strip_leading_bot_call(clean_text)
+                if not active():
+                    return
                 await db.run(
                     Repository.save_message,
                     chat_id,
@@ -504,11 +512,15 @@ async def process_chat_message(
                     stop.set()
                     typing.cancel()
                     await asyncio.gather(typing, return_exceptions=True)
+                if not active():
+                    return
                 if not safe and await safe_mode(db, chat_id):
                     return
                 sent_ids = await send_burst_messages(
                     bot, chat_id, message.message_id, result, is_detailed=True
                 )
+                if not active():
+                    return
                 await db.run(
                     Repository.save_chat_answer,
                     chat_id,
@@ -543,6 +555,7 @@ async def process_chat_message(
             booru_confirmed=booru_confirmed,
             slop=slop,
             bot_user=bot_user,
+            is_active=None if is_active is None else active,
         )
     )
     if handled:
@@ -600,6 +613,8 @@ async def process_chat_message(
     elif branch_history and not has_reply_photo and not has_reply_sticker:
         # The same message is already represented as a full turn in the branch.
         thread = ""
+    if not active():
+        return
     await db.run(
         Repository.save_message,
         chat_id,
@@ -620,11 +635,15 @@ async def process_chat_message(
         sent_ids: list[int] | None = None,
         as_rofl: bool | None = None,
     ):
+        if not active():
+            return []
         if not sent_ids:
             sent_ids = await send_burst_messages(
                 bot, chat_id, message.message_id, text, is_detailed=detailed,
                 **({"compact": True} if force_gpu_query else {}),
             )
+        if not active():
+            return []
         if not _is_llm_tech_error(text):
             await db.run(
                 Repository.save_chat_answer,
@@ -795,6 +814,8 @@ async def process_chat_message(
 
     if rendered is None:
         return
+    if not active():
+        return
     (
         result,
         emoji,
@@ -820,6 +841,8 @@ async def process_chat_message(
         )
     detailed = mode is not Mode.CHAT
     delivered = await send_answer(result, detailed=True) if detailed else []
+    if not active():
+        return
     voice_ids = []
     voice_settings = (
         await db.run(Repository.get_chat_reply_settings, chat_id)
@@ -840,20 +863,28 @@ async def process_chat_message(
         and random.random() < voice_settings.voice_chance / 100
     ):
         audio = await voice.render(spoken)
+        if not active():
+            return
         latest = await db.run(Repository.get_chat_reply_settings, chat_id)
         if latest.mode == "safe":
             return
         if audio and latest.mode == "normal" and latest.voice_chance:
+            if not active():
+                return
             voice_ids = await send_voice_reply(
                 bot, chat_id, delivered[0] if detailed else message.message_id, audio
             )
             if detailed and voice_ids:
+                if not active():
+                    return
                 # Treat the audio as another part of the text answer for reply history.
                 await db.run(
                     Repository.save_chat_answer, chat_id, voice_ids, message.message_id,
                     bot_user.id, "",
                 )
     sent = delivered if detailed else await send_answer(result, sent_ids=voice_ids)
+    if not active():
+        return
     sticker_sent = False
     if explicit_sticker and not safe and not suppress_auto_sticker and emoji:
         # The model chose this sticker itself: deliver it at most once, even
@@ -1029,6 +1060,7 @@ class _MediaContext:
     booru_confirmed: bool
     slop: bool
     bot_user: types.User
+    is_active: Callable[[], bool] | None = None
 
 
 async def _handle_media_requests(
@@ -1057,6 +1089,10 @@ async def _handle_media_requests(
     booru_confirmed = ctx.booru_confirmed
     slop = ctx.slop
     bot_user = ctx.bot_user
+    is_active = ctx.is_active
+
+    def active() -> bool:
+        return is_active is None or bool(is_active())
 
     infer_media = mode not in (Mode.CODE, Mode.PROMPT) and not (
         force_search_query or force_gpu_query
@@ -1156,6 +1192,8 @@ async def _handle_media_requests(
                 )
 
                 try:
+                    if not active():
+                        return True, "", ""
                     if await safe_mode(db, message.chat.id):
                         return True, "", ""
                     try:
@@ -1183,6 +1221,8 @@ async def _handle_media_requests(
                     await db.run(
                         Repository.remember_booru_image, message.chat.id, image_id
                     )
+                    if not active():
+                        return True, "", ""
                     await db.run(
                         Repository.save_message,
                         message.chat.id,
@@ -1278,6 +1318,8 @@ async def _handle_media_requests(
 
                 try:
                     try:
+                        if not active():
+                            return True, "", ""
                         if await safe_mode(db, message.chat.id):
                             return True, "", ""
                         await bot.send_photo(
@@ -1305,6 +1347,8 @@ async def _handle_media_requests(
                         query_key,
                         *pic_identity(img_bytes, img_url),
                     )
+                    if not active():
+                        return True, "", ""
                     await db.run(
                         Repository.save_message,
                         message.chat.id,

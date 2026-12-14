@@ -166,7 +166,12 @@ async def cb_forgetme(query: CallbackQuery, db: Database, requests=None):
             return
         deleted_msgs, deleted_prof = result
         if requests is not None:
-            requests.drop_user_everywhere(target_id)
+            drop_user = getattr(requests, "drop_user_everywhere", None)
+            if callable(drop_user):
+                drop_user(target_id)
+            bump_user = getattr(requests, "bump_user", None)
+            if callable(bump_user):
+                bump_user(target_id)
         logging.info(
             f"Админ {clicker_id} полностью снес пользователя {target_id}: msgs={deleted_msgs}, prof={deleted_prof}"
         )
@@ -188,7 +193,12 @@ async def cb_forgetme(query: CallbackQuery, db: Database, requests=None):
             return
         deleted_msgs, _ = result
         if requests is not None:
-            requests.drop_user_everywhere(target_id)
+            drop_user = getattr(requests, "drop_user_everywhere", None)
+            if callable(drop_user):
+                drop_user(target_id)
+            bump_user = getattr(requests, "bump_user", None)
+            if callable(bump_user):
+                bump_user(target_id)
         logging.info(
             f"Очищены сообщения пользователя {target_id}: msgs={deleted_msgs} (инициатор: {clicker_id})"
         )

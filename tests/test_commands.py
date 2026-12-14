@@ -129,11 +129,14 @@ class CommandTests(unittest.IsolatedAsyncioTestCase):
     async def test_clear_drops_pending_queue_items(self):
         self.message.chat.type = ChatType.PRIVATE
         self.db.run.return_value = 3
-        queue = SimpleNamespace(drop_chat=MagicMock(return_value=2))
+        queue = SimpleNamespace(
+            drop_chat=MagicMock(return_value=2), bump_chat=MagicMock()
+        )
 
         await cmd_clear(self.message, self.db, queue)
 
         queue.drop_chat.assert_called_once_with(-1001)
+        queue.bump_chat.assert_called_once_with(-1001)
         self.assertIn("снял из очереди 2", self.message.reply.await_args.args[0])
 
     async def test_forgetme_drops_target_user_across_all_chats_for_both_actions(self):
@@ -158,6 +161,7 @@ class CommandTests(unittest.IsolatedAsyncioTestCase):
                 db = SimpleNamespace(run=AsyncMock(return_value=(3, deleted_profile)))
                 queue = SimpleNamespace(
                     drop_user_everywhere=MagicMock(return_value=1),
+                    bump_user=MagicMock(),
                     drop_chat=MagicMock(return_value=99),
                 )
                 with (
@@ -175,6 +179,7 @@ class CommandTests(unittest.IsolatedAsyncioTestCase):
                     delete_profile=deleted_profile,
                 )
                 queue.drop_user_everywhere.assert_called_once_with(target)
+                queue.bump_user.assert_called_once_with(target)
                 queue.drop_chat.assert_not_called()
 
     async def test_search_parses_newline_and_reports_queue_rejection(self):

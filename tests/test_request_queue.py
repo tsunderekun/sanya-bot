@@ -92,6 +92,70 @@ class RequestQueueTests(unittest.IsolatedAsyncioTestCase):
                 release.set()
                 await queue.close()
 
+    async def test_bump_chat_makes_queued_request_stale_without_processing(self):
+        calls = []
+
+        class FakeDB:
+            async def run(self, fn, *args):
+                calls.append((fn.__name__, args))
+                return None
+
+        message = SimpleNamespace(
+            from_user=SimpleNamespace(id=1),
+            chat=SimpleNamespace(id=-100),
+            message_id=11,
+            text="hi",
+        )
+        queue = RequestQueue(db=FakeDB())
+        await queue.enqueue(message)
+        queue.bump_chat(-100)
+        self.assertEqual(queue.chat_generation(-100), 1)
+
+        process = AsyncMock()
+        worker = asyncio.create_task(queue.work(process))
+        try:
+            await asyncio.wait_for(queue._queue.join(), 2)
+        finally:
+            worker.cancel()
+            await asyncio.gather(worker, return_exceptions=True)
+            await queue.close()
+
+        process.assert_not_awaited()
+        self.assertIn(("unmark_message_processed", (-100, 11)), calls)
+
+    async def test_bump_user_invalidates_only_that_users_queued_requests(self):
+        first = SimpleNamespace(
+            from_user=SimpleNamespace(id=1),
+            chat=SimpleNamespace(id=-100),
+            message_id=1,
+            text="first",
+        )
+        second = SimpleNamespace(
+            from_user=SimpleNamespace(id=2),
+            chat=SimpleNamespace(id=-100),
+            message_id=2,
+            text="second",
+        )
+        queue = RequestQueue()
+        with patch("sanya.services.queue.USER_COOLDOWN_SECONDS", 0):
+            await queue.enqueue(first)
+            await queue.enqueue(second)
+        queue.bump_user(1)
+        self.assertEqual(queue.user_generation(1), 1)
+        self.assertEqual(queue.user_generation(2), 0)
+
+        process = AsyncMock()
+        worker = asyncio.create_task(queue.work(process))
+        try:
+            await asyncio.wait_for(queue._queue.join(), 2)
+        finally:
+            worker.cancel()
+            await asyncio.gather(worker, return_exceptions=True)
+            await queue.close()
+
+        process.assert_awaited_once()
+        self.assertIs(process.await_args.kwargs["message"], second)
+
     async def test_drain_waits_for_accepted_requests_with_timeout(self):
         started = asyncio.Event()
         release = asyncio.Event()

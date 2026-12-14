@@ -200,6 +200,30 @@ class IdempotencyMiddlewareTests(unittest.IsolatedAsyncioTestCase):
         )
         self.assertIsNone(await self.processed_status(42, 7))
 
+    async def test_stale_queued_message_is_unmarked_after_chat_generation_bump(self):
+        queue = RequestQueue(db=self.db)
+
+        async def handler(message, data):
+            self.assertIs(await queue.enqueue(message), EnqueueResult.ACCEPTED)
+            return "поставил"
+
+        message, data = self.message(), {"db": self.db, "requests": queue}
+        await self.middleware(handler, message, data)
+        self.assertEqual(await self.processed_status(42, 7), "pending")
+
+        queue.bump_chat(42)
+        worker = asyncio.create_task(queue.work(AsyncMock(return_value=None)))
+        try:
+            await asyncio.wait_for(queue._queue.join(), 2)
+        finally:
+            worker.cancel()
+            await asyncio.gather(worker, return_exceptions=True)
+            await queue.close()
+        self.assertFalse(
+            await self.db.run(Repository.is_message_processed, 42, 7)
+        )
+        self.assertIsNone(await self.processed_status(42, 7))
+
     async def test_message_without_db_falls_through(self):
         handler = AsyncMock(return_value="ответ")
         message = self.message()
