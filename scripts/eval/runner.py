@@ -257,6 +257,7 @@ class RunConfig:
     base_url: str = "http://127.0.0.1:11434"
     seeds: tuple[int, ...] = (42,)
     think: bool = False
+    thinking_policy: str = "never"
     timeout: float = 180.0
     temperature: float | None = None
     top_p: float | None = None
@@ -306,6 +307,7 @@ class EvalLLM:
         base_url: str = "http://127.0.0.1:11434",
         seed: int = 42,
         think: bool = False,
+        thinking_policy: str = "always",
         timeout: float = 180.0,
         temperature: float | None = None,
         top_p: float | None = None,
@@ -317,6 +319,7 @@ class EvalLLM:
         self.endpoint = f"{self.base_url}/api/chat"
         self.seed = seed
         self.think = think
+        self.thinking_policy = thinking_policy
         self.timeout = timeout
         self.temperature = temperature
         self.top_p = top_p
@@ -417,7 +420,16 @@ class EvalLLM:
         on, off, temperature = self._budget(
             is_detailed_request, is_coding_request, short_answer
         )
-        thinking = (True, False) if self.think and not short_answer else (False,)
+        if not self.think or self.thinking_policy == "never" or short_answer:
+            thinking: tuple[bool, ...] = (False,)
+        elif self.thinking_policy == "auto":
+            thinking = (
+                (True, False)
+                if (is_detailed_request or is_coding_request)
+                else (False,)
+            )
+        else:
+            thinking = (True, False)
 
         async with self._lock:
             for think in thinking:
@@ -999,6 +1011,7 @@ async def run_case(
                 base_url=config.base_url,
                 seed=seed,
                 think=config.think,
+                thinking_policy=config.thinking_policy,
                 timeout=config.timeout,
                 temperature=config.temperature,
                 top_p=config.top_p,
@@ -1214,6 +1227,7 @@ def _manifest(config: RunConfig, dataset_path: Path | None) -> dict:
         "base_url": config.base_url,
         "seeds": list(config.seeds),
         "think": config.think,
+        "thinking_policy": config.thinking_policy,
         "temperature": config.temperature,
         "top_p": config.top_p,
         "top_k": config.top_k,

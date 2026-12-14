@@ -126,11 +126,15 @@ def cmd_run(args: argparse.Namespace) -> int:
     cases = _select(_load(cases_path), args.case_ids, args.limit)
     out = Path(args.out)
     markdown_out = Path(args.markdown_out) if args.markdown_out else out.with_suffix(".md")
+    thinking_policy = args.thinking_policy
+    if thinking_policy is None:
+        thinking_policy = "always" if args.think else "never"
     config = RunConfig(
         model=args.model,
         base_url=args.base_url,
         seeds=args.seeds,
-        think=args.think,
+        think=args.think or thinking_policy in ("always", "auto"),
+        thinking_policy=thinking_policy,
         timeout=args.timeout,
         temperature=args.temperature,
         top_p=args.top_p,
@@ -271,6 +275,13 @@ def build_parser() -> argparse.ArgumentParser:
     run.add_argument("--model", default="sanya-huihui:latest")
     run.add_argument("--base-url", default="http://127.0.0.1:11434")
     run.add_argument("--think", action="store_true")
+    run.add_argument(
+        "--thinking-policy",
+        choices=("always", "auto", "never"),
+        default=None,
+        help="always: think even in chat; auto: think only for DETAIL/CODE; "
+        "never: no thinking. Overrides --think when set.",
+    )
     run.add_argument("--timeout", type=float, default=180.0)
     run.add_argument("--temperature", type=float, default=None)
     run.add_argument("--top-p", dest="top_p", type=float, default=None)
