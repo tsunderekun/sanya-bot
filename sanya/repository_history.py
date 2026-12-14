@@ -36,21 +36,48 @@ class HistoryMixin:
     ) -> bool:
         try:
             with self.connection as conn:
-                conn.execute(
-                    """
-                    INSERT INTO messages (chat_id, message_id, reply_to_id, user_id, user_name, role, content)
-                    VALUES (?, ?, ?, ?, ?, ?, ?)
-                """,
-                    (
-                        chat_id,
-                        message_id,
-                        reply_to_id,
-                        user_id,
-                        user_name,
-                        role,
-                        content,
-                    ),
-                )
+                if message_id and int(message_id) > 0:
+                    # Настоящий Telegram message_id уникален в чате: повторная
+                    # запись после краша не должна дублировать вопрос/ответ.
+                    conn.execute(
+                        """
+                        INSERT INTO messages (chat_id, message_id, reply_to_id, user_id, user_name, role, content)
+                        SELECT ?, ?, ?, ?, ?, ?, ?
+                        WHERE NOT EXISTS (
+                            SELECT 1 FROM messages
+                            WHERE chat_id = ? AND message_id = ? AND role = ?
+                        )
+                        """,
+                        (
+                            chat_id,
+                            message_id,
+                            reply_to_id,
+                            user_id,
+                            user_name,
+                            role,
+                            content,
+                            chat_id,
+                            message_id,
+                            role,
+                        ),
+                    )
+                else:
+                    # message_id=0 (медиа) не уникален: такие строки пишутся как раньше.
+                    conn.execute(
+                        """
+                        INSERT INTO messages (chat_id, message_id, reply_to_id, user_id, user_name, role, content)
+                        VALUES (?, ?, ?, ?, ?, ?, ?)
+                        """,
+                        (
+                            chat_id,
+                            message_id,
+                            reply_to_id,
+                            user_id,
+                            user_name,
+                            role,
+                            content,
+                        ),
+                    )
             return True
         except Exception as e:
             logger.error(f"Ошибка сохранения сообщения в SQLite: {e}")
@@ -300,9 +327,15 @@ class HistoryMixin:
     def clear_history(self, chat_id: int) -> int | None:
         try:
             with self.connection as conn:
-                return conn.execute(
+                deleted = conn.execute(
                     "DELETE FROM messages WHERE chat_id = ?", (chat_id,)
                 ).rowcount
+                # Очередь этого чата стирается в той же транзакции: после
+                # рестарта restore() не должен воскресить удалённые запросы.
+                conn.execute(
+                    "DELETE FROM queued_requests WHERE chat_id = ?", (chat_id,)
+                )
+                return deleted
         except sqlite3.Error:
             logger.exception("Ошибка очистки истории в SQLite")
             return None

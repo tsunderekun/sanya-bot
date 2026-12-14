@@ -28,6 +28,7 @@ from sanya.services.chat import (
 from sanya.services.dialogue_notes import _collect
 from sanya.services.render import CHAT_FAILURE_REPLIES, CHAT_FALLBACK
 from sanya.services.sale_reply import grounded_sale_reply
+from sanya.services.telegram import send_burst_messages as real_send_burst_messages
 
 
 def _directive_context(**overrides):
@@ -180,14 +181,18 @@ class GeneralChatTests(unittest.TestCase):
         for query in (
             "мой телефон Xiaomi перестал заряжаться",
             "у меня телефон Xiaomi перестал заряжаться",
+            "Какой телефон купить маме?",
+            "какой телефон выбрать для работы?",
         ):
             with self.subTest(query=query):
                 prompt, _, _ = _build_directives(_directive_context(query_text=query))
                 self.assertNotIn("Это S23 Ultra", prompt)
         for query in (
             "что у тебя с телефоном?",
+            "что с твоим телефоном?",
             "твой телефон ещё живой?",
             "какой у тебя телефон?",
+            "какой телефон у тебя?",
             "твоя трубка ещё работает?",
         ):
             with self.subTest(query=query):
@@ -211,6 +216,16 @@ class GeneralChatTests(unittest.TestCase):
                 self.assertNotIn("Не офисный айтишник", prompt)
                 self.assertNotIn("Palit GamingPro", prompt)
                 self.assertNotIn("Это S23 Ultra", prompt)
+
+    def test_job_directive_only_for_question_about_sanya(self):
+        prompt, _, _ = _build_directives(
+            _directive_context(query_text="Я в офисе, скучно")
+        )
+        self.assertNotIn("нигде не работаешь", prompt.casefold())
+        prompt, _, _ = _build_directives(
+            _directive_context(query_text="Где работаешь?")
+        )
+        self.assertIn("нигде не работаешь", prompt.casefold())
 
     def test_avito_alone_does_not_pull_unrelated_hardware_lore(self):
         repo = SimpleNamespace(
@@ -849,6 +864,286 @@ class ChatContextTests(unittest.IsolatedAsyncioTestCase):
                 sent = send.await_args.args[3]
                 self.assertNotIn("Лор о собеседнике", sent)
                 self.assertNotIn("Зови по имени", sent)
+
+    async def test_safe_mode_never_sends_unsafe_pinned_reply_and_keeps_facts(self):
+        from sanya.services.announcement_facts import Fact, missing_facts
+        from sanya.services.safe_mode import safe_reply
+
+        pinned = [Fact("time", "18:30"), Fact("hall", "2")]
+        llm = SimpleNamespace(
+            generate=AsyncMock(return_value="Встреча в 18:30 в зале 2, ты идиот")
+        )
+        with tempfile.TemporaryDirectory() as root:
+            async with Database(Path(root) / "safe-pinned.db") as db:
+                await db.run(Repository.set_chat_reply_mode, 1, "safe")
+                bot = SimpleNamespace(
+                    get_me=AsyncMock(
+                        return_value=SimpleNamespace(id=9, username="ponyeb228_bot")
+                    )
+                )
+                message = SimpleNamespace(
+                    chat=SimpleNamespace(id=1, type="private"),
+                    message_id=1,
+                    from_user=SimpleNamespace(
+                        id=42, username="kent", first_name="Кент"
+                    ),
+                    text="Напиши объявление: сбор в 18:30, зал 2.",
+                    caption=None,
+                    photo=None,
+                    sticker=None,
+                    reply_to_message=None,
+                )
+                with (
+                    patch("sanya.services.chat.keep_typing", AsyncMock()),
+                    patch(
+                        "sanya.services.chat.send_burst_messages",
+                        AsyncMock(return_value=[2]),
+                    ) as send,
+                ):
+                    await process_chat_message(
+                        message,
+                        bot,
+                        force_generation=(Mode.DETAIL, message.text),
+                        db=db,
+                        llm=llm,
+                    )
+                sent = send.await_args.args[3]
+                self.assertNotIn("идиот", sent.casefold())
+                self.assertTrue(safe_reply(sent))
+                self.assertEqual(missing_facts(sent, pinned), [])
+                self.assertIn("18:30", sent)
+                self.assertIn("зал: 2", sent)
+
+    async def test_prompt_idea_skips_send_when_cancelled_during_generation(self):
+        state = {"active": True}
+        message = SimpleNamespace(
+            from_user=SimpleNamespace(id=100),
+            chat=SimpleNamespace(id=10, type="private"),
+            message_id=7,
+            text="/идея",
+            reply=AsyncMock(),
+        )
+        bot = SimpleNamespace(send_message=AsyncMock(), send_photo=AsyncMock())
+
+        async def generate(*args, **kwargs):
+            state["active"] = False
+            return (
+                "Positive prompt: adult fictional mechanic, rainy night market\n"
+                "Negative prompt: low quality, blur"
+            )
+
+        llm = SimpleNamespace(generate=AsyncMock(side_effect=generate))
+        with (
+            patch("sanya.services.chat.keep_typing", AsyncMock()),
+            patch(
+                "sanya.services.chat.search_aibooru_idea_tags",
+                AsyncMock(return_value=[]),
+            ),
+        ):
+            await process_chat_message(
+                message,
+                bot,
+                db=None,
+                llm=llm,
+                prompt_idea=True,
+                is_active=lambda: state["active"],
+            )
+        bot.send_message.assert_not_awaited()
+        message.reply.assert_not_awaited()
+
+    async def test_media_generation_and_error_replies_skip_when_cancelled(self):
+        async def run_case(search_result):
+            state = {"active": True}
+            with tempfile.TemporaryDirectory() as root:
+                async with Database(Path(root) / "media-cancel.db") as db:
+                    bot = SimpleNamespace(
+                        get_me=AsyncMock(
+                            return_value=SimpleNamespace(id=9, username="ponyeb228_bot")
+                        ),
+                        send_photo=AsyncMock(),
+                        send_chat_action=AsyncMock(),
+                    )
+                    llm = SimpleNamespace(
+                        generate=AsyncMock(return_value="Держи картинку братан")
+                    )
+                    message = SimpleNamespace(
+                        chat=SimpleNamespace(id=1, type="private"),
+                        message_id=2,
+                        from_user=SimpleNamespace(id=42, username="kent"),
+                        text="покажи кота",
+                        caption=None,
+                        photo=None,
+                        sticker=None,
+                        reply_to_message=None,
+                        reply=AsyncMock(),
+                    )
+
+                    async def find(*args, **kwargs):
+                        state["active"] = False
+                        return search_result
+
+                    with (
+                        patch("sanya.services.chat.keep_typing", AsyncMock()),
+                        patch(
+                            "sanya.services.chat.search_and_download_image",
+                            AsyncMock(side_effect=find),
+                        ),
+                    ):
+                        await process_chat_message(
+                            message,
+                            bot,
+                            force_image_query="кот",
+                            db=db,
+                            llm=llm,
+                            is_active=lambda: state["active"],
+                        )
+                    bot.send_photo.assert_not_awaited()
+                    message.reply.assert_not_awaited()
+
+        await run_case((b"jpeg", "https://example/pic.jpg"))
+        await run_case(None)
+
+    async def test_burst_rechecks_activity_between_parts(self):
+        state = {"active": True}
+        calls = []
+
+        async def send_message(chat_id, text, **kwargs):
+            calls.append(text)
+            state["active"] = False
+            return SimpleNamespace(message_id=len(calls))
+
+        bot = SimpleNamespace(send_message=send_message)
+        text = ("а" * 2500) + "\n\n" + ("б" * 2500)
+        ids = await real_send_burst_messages(
+            bot,
+            1,
+            2,
+            text,
+            is_detailed=True,
+            is_active=lambda: state["active"],
+        )
+        self.assertEqual(ids, [1])
+        self.assertEqual(len(calls), 1)
+
+        state["active"] = False
+        calls.clear()
+        ids = await real_send_burst_messages(
+            bot,
+            1,
+            2,
+            text,
+            is_detailed=True,
+            is_active=lambda: state["active"],
+        )
+        self.assertEqual(ids, [])
+        self.assertEqual(calls, [])
+
+    async def test_office_statement_still_goes_to_llm_while_job_question_is_canned(self):
+        with tempfile.TemporaryDirectory() as root:
+            async with Database(Path(root) / "office.db") as db:
+                bot = SimpleNamespace(
+                    get_me=AsyncMock(
+                        return_value=SimpleNamespace(id=9, username="ponyeb228_bot")
+                    )
+                )
+                llm = SimpleNamespace(generate=AsyncMock(return_value="Скучно — иди прогуляйся"))
+                message = SimpleNamespace(
+                    chat=SimpleNamespace(id=1, type="private"),
+                    message_id=2,
+                    from_user=SimpleNamespace(id=42, username="kent"),
+                    text="Я в офисе, скучно",
+                    caption=None,
+                    photo=None,
+                    sticker=None,
+                    reply_to_message=None,
+                )
+                with (
+                    patch("sanya.services.chat.keep_typing", AsyncMock()),
+                    patch(
+                        "sanya.services.chat.send_burst_messages",
+                        AsyncMock(return_value=[3]),
+                    ) as send,
+                    patch(
+                        "sanya.services.chat.lookup_snippets", AsyncMock(return_value="")
+                    ),
+                ):
+                    await process_chat_message(message, bot, db=db, llm=llm)
+                llm.generate.assert_awaited()
+                sent = send.await_args.args[3]
+                self.assertNotIn("Нигде не работаю", sent)
+                prompt = llm.generate.await_args.kwargs["system_prompt"]
+                self.assertNotIn("нигде не работаешь", prompt.casefold())
+
+                llm.generate.reset_mock()
+                message.message_id = 4
+                message.text = "Где работаешь?"
+                with (
+                    patch("sanya.services.chat.keep_typing", AsyncMock()),
+                    patch(
+                        "sanya.services.chat.send_burst_messages",
+                        AsyncMock(return_value=[5]),
+                    ) as send,
+                ):
+                    await process_chat_message(message, bot, db=db, llm=llm)
+                llm.generate.assert_not_awaited()
+                self.assertEqual(
+                    send.await_args.args[3],
+                    "Нигде не работаю, живу на пенсию, ремонты и перекуп",
+                )
+
+    async def test_dictionary_request_does_not_add_lexicon_to_code_or_prompt(self):
+        with tempfile.TemporaryDirectory() as root:
+            async with Database(Path(root) / "dict-mode.db") as db:
+                bot = SimpleNamespace(
+                    get_me=AsyncMock(
+                        return_value=SimpleNamespace(id=9, username="ponyeb228_bot")
+                    )
+                )
+                for mode, query, response in (
+                    (
+                        Mode.CODE,
+                        "выбери значения из словаря и напиши код",
+                        "```python\nvalues = ['a']\n```",
+                    ),
+                    (
+                        Mode.PROMPT,
+                        "сделай промпт из словаря, пони",
+                        "Positive prompt: pony reading a dictionary\nNegative prompt: blur, text",
+                    ),
+                ):
+                    with self.subTest(mode=mode):
+                        llm = SimpleNamespace(generate=AsyncMock(return_value=response))
+                        message = SimpleNamespace(
+                            chat=SimpleNamespace(id=1, type="private"),
+                            message_id=2,
+                            from_user=SimpleNamespace(id=42, username="kent"),
+                            text=query,
+                            caption=None,
+                            photo=None,
+                            sticker=None,
+                            reply_to_message=None,
+                        )
+                        with (
+                            patch("sanya.services.chat.keep_typing", AsyncMock()),
+                            patch(
+                                "sanya.services.chat.send_burst_messages",
+                                AsyncMock(return_value=[3]),
+                            ),
+                        ):
+                            await process_chat_message(
+                                message,
+                                bot,
+                                force_generation=(mode, query),
+                                db=db,
+                                llm=llm,
+                            )
+                        call = llm.generate.await_args
+                        prompt_text = call.kwargs["system_prompt"] + "\n" + "\n".join(
+                            turn["content"] for turn in call.args[0]
+                        )
+                        self.assertNotIn("Чистый список слов и фраз Сани", prompt_text)
+                        self.assertNotIn("выбери 3–6", prompt_text)
+                        self.assertNotIn("слойпер —", prompt_text)
 
     async def test_pinned_facts_survive_final_search_regeneration(self):
         from sanya.services.announcement_facts import Fact, missing_facts

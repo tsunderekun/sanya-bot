@@ -1,6 +1,7 @@
 import asyncio
 import logging
 import random
+from collections.abc import Callable
 
 from aiogram import Bot, types
 from aiogram.exceptions import TelegramBadRequest, TelegramNotFound
@@ -37,13 +38,19 @@ async def send_burst_messages(
     is_detailed: bool = False,
     *,
     compact: bool = False,
+    is_active: Callable[[], bool] | None = None,
 ) -> list[int]:
     """Отправляет ответ без обрезки кода и возвращает ID отправленных частей."""
+    def active() -> bool:
+        return is_active is None or bool(is_active())
+
     reply = (
         ReplyParameters(message_id=reply_to_id, allow_sending_without_reply=True)
         if reply_to_id
         else None
     )
+    if not active():
+        return []
     if compact:
         sent = await bot.send_message(
             chat_id,
@@ -57,6 +64,8 @@ async def send_burst_messages(
         rich_type = getattr(types, "InputRichMessage", None)
         send_rich = getattr(bot, "send_rich_message", None)
         if rich_type is not None and send_rich is not None:
+            if not active():
+                return []
             try:
                 sent = await send_rich(
                     chat_id,
@@ -67,8 +76,12 @@ async def send_burst_messages(
                 logger.info("Telegram отклонил таблицу; отправляю список")
             else:
                 return [sent.message_id]
+            if not active():
+                return []
         text, is_detailed = fallback, True
     if is_detailed and needs_document(text):
+        if not active():
+            return []
         sent = await bot.send_document(
             chat_id,
             BufferedInputFile(text.encode("utf-8"), filename="sanya-answer.md"),
@@ -78,8 +91,12 @@ async def send_burst_messages(
     chunks = render_messages(text, detailed=is_detailed)
     sent_ids = []
     for index, chunk in enumerate(chunks):
+        if not active():
+            break
         if index and not is_detailed:
             await asyncio.sleep(random.uniform(0.35, 0.75))
+            if not active():
+                break
         sent = await bot.send_message(
             chat_id,
             chunk,

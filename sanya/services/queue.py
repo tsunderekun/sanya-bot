@@ -231,12 +231,14 @@ class EnqueueResult(Enum):
     FULL = "full"
     COOLDOWN = "cooldown"
     NO_AUTHOR = "no_author"
+    PERSIST_FAILED = "persist_failed"
 
     def rejection_message(self) -> str | None:
         return {
             EnqueueResult.FULL: "Бот сейчас занят: очередь заполнена. Попробуй чуть позже.",
             EnqueueResult.COOLDOWN: "Слишком частые запросы. Подожди немного и повтори.",
             EnqueueResult.NO_AUTHOR: "Сейчас не могу принять запрос.",
+            EnqueueResult.PERSIST_FAILED: "Не смог сохранить запрос. Попробуй ещё раз чуть позже.",
         }.get(self)
 
 
@@ -364,8 +366,11 @@ class RequestQueue:
             **kwargs,
         )
         # Сначала фиксируем задание в БД: принятый запрос не должен потеряться,
-        # даже если процесс умрёт сразу после ответа enqueue.
-        await self._persist_accepted(request)
+        # даже если процесс умрёт сразу после ответа enqueue. Если запись не
+        # удалась — честно отказываем и не кладём задание в память.
+        if not await self._persist_accepted(request):
+            self._cancel_prefetch(request)
+            return EnqueueResult.PERSIST_FAILED
         try:
             self._queue.put_nowait(request)
         except asyncio.QueueFull:
@@ -405,25 +410,33 @@ class RequestQueue:
         except Exception:
             logger.exception("Не удалось обновить очередь в SQLite")
 
-    async def _persist_accepted(self, request: Request) -> None:
-        """Сохраняет принятое задание, чтобы оно пережило рестарт."""
+    async def _persist_accepted(self, request: Request) -> bool:
+        """Сохраняет принятое задание, чтобы оно пережило рестарт.
+
+        Возвращает False, если запись в SQLite не удалась: вызывающий enqueue
+        обязан вернуть отказ, а не ACCEPTED.
+        """
         if self._db is None:
-            return
+            return True
         try:
             payload = _request_payload(request)
-            if payload is None:
-                return
             ids = _identifiers(request.message)
-            if ids is None:
-                return
-            await self._db_update(
+            if payload is None or ids is None:
+                logger.warning("Задание нельзя сохранить: нет chat_id/message_id")
+                return False
+            author = getattr(request.message, "from_user", None)
+            user_id = int(getattr(author, "id", 0) or 0) or None
+            await self._db.run(
                 Repository.save_queued_request,
                 ids[0],
                 ids[1],
                 json.dumps(payload, ensure_ascii=False),
+                user_id,
             )
+            return True
         except Exception:
             logger.exception("Не удалось сохранить задание в SQLite")
+            return False
 
     async def _finish_persisted(self, item: Request, outcome: str) -> None:
         """done/failed/cancelled по итогам обработки задания."""
@@ -452,7 +465,14 @@ class RequestQueue:
             )
 
     async def restore(self, bot: "Bot") -> int:
-        """Возвращает в очередь задания, принятые до рестарта/краша."""
+        """Возвращает в очередь задания, принятые до рестарта/краша.
+
+        Гарантия at-least-once: краш между отправкой ответа в Telegram и
+        записью done-отметки может привести к повторной отправке ответа.
+        Идемпотентность истории обеспечивается save_message (без дублей
+        вопроса). Окончательно отменённые и удалённые (/clear, /forgetme)
+        задания в выборку pending_queued_requests не попадают.
+        """
         if self._db is None:
             return 0
         try:
@@ -480,6 +500,8 @@ class RequestQueue:
     async def _restore_row(self, row, bot: "Bot") -> bool:
         chat_id = int(row["chat_id"])
         message_id = int(row["message_id"])
+        if row["status"] == "cancelled":
+            return False
         if row["expired"]:
             logger.warning(
                 "request_queue restore=expired chat_id=%s message_id=%s",

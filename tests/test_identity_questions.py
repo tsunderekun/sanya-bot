@@ -5,6 +5,7 @@ from types import SimpleNamespace as NS
 from unittest.mock import AsyncMock, patch
 
 from sanya.database import Database
+from sanya.lore import VITYA_UID
 from sanya.observations import extract_self_facts
 from sanya.repository import Repository
 from sanya.services.chat import process_chat_message
@@ -237,6 +238,93 @@ class IdentityQuestionTests(unittest.IsolatedAsyncioTestCase):
                     self.assertEqual(
                         await db.run(_collect, 42, 42, text, True), ([], False)
                     )
+
+    async def test_point_hardware_questions_use_topic_synonyms_and_constants(self):
+        path = Path(self.enterContext(tempfile.TemporaryDirectory())) / "point.db"
+        async with Database(path) as db:
+            for text, expected in (
+                (
+                    "Какая видеокарта у Вити?",
+                    ("Palit GamingPro", "RTX 3070 Ti", "~290 Вт"),
+                ),
+                ("Какой процессор у Вити?", ("i5-10400F", "Ryzen 7 5700X")),
+                ("Что за видеокарта у Таеты?", ("GTX 1050",)),
+            ):
+                with self.subTest(text=text):
+                    notes, grounded = await db.run(_collect, 42, -100, text, True)
+                    joined = " ".join(notes)
+                    self.assertTrue(grounded)
+                    self.assertIn("Лор о кенте", joined)
+                    self.assertNotIn("ничего не записано", joined)
+                    for value in expected:
+                        self.assertIn(value, joined)
+
+            notes, grounded = await db.run(
+                _collect, 42, 42, "Какой монитор у Коляна?", True
+            )
+            joined = " ".join(notes)
+            self.assertTrue(grounded)
+            self.assertIn("Лор о кенте Nikolay", joined)
+            self.assertIn("модель — хз", joined)
+
+    async def test_legacy_built_in_profile_entry_is_recognized(self):
+        path = Path(self.enterContext(tempfile.TemporaryDirectory())) / "legacy.db"
+        async with Database(path) as db:
+            old_text = (
+                "Витёк — старый кореш с авито. Сборка на RTX 3070 Ti, "
+                "проц i5-10400F, катал сталкер."
+            )
+
+            def replace(repo):
+                with repo.connection as conn:
+                    conn.execute(
+                        "UPDATE kent_facts_entries SET content=? WHERE user_id=?",
+                        (old_text, VITYA_UID),
+                    )
+
+            await db.run(replace)
+            await db.run(
+                Repository.add_kent_fact_entry,
+                VITYA_UID,
+                "Ручная заметка: любит рыбалку",
+                added_by=1,
+            )
+            notes, grounded = await db.run(
+                _collect, 42, -100, "Какая видеокарта у Вити?", True
+            )
+            joined = " ".join(notes)
+            self.assertTrue(grounded)
+            self.assertIn("Palit GamingPro", joined)
+            self.assertIn("RTX 3070 Ti", joined)
+            self.assertNotIn("ничего не записано", joined)
+
+    async def test_relationship_note_excludes_kolyan_buyer_and_negated_close(self):
+        path = Path(self.enterContext(tempfile.TemporaryDirectory())) / "rel.db"
+        async with Database(path) as db:
+            notes, _ = await db.run(_collect, 207620287, -100, "Привет", True)
+            joined = " ".join(notes)
+            self.assertNotIn("подколы допустимы", joined)
+            self.assertNotIn("близкий кент", joined)
+
+            await db.run(
+                Repository.set_persona_notes,
+                45,
+                "Покупатель, близкий друг",
+                "buyer",
+                "Buyer",
+            )
+            notes, _ = await db.run(_collect, 45, -100, "Привет", True)
+            self.assertNotIn("подколы допустимы", " ".join(notes))
+
+            await db.run(
+                Repository.set_persona_notes,
+                46,
+                "Не близкий друг, просто сосед",
+                "neighbor",
+                "Neighbor",
+            )
+            notes, _ = await db.run(_collect, 46, -100, "Привет", True)
+            self.assertNotIn("подколы допустимы", " ".join(notes))
 
     async def test_granular_profile_returns_only_matching_facts_for_point_question(self):
         path = Path(self.enterContext(tempfile.TemporaryDirectory())) / "facts.db"

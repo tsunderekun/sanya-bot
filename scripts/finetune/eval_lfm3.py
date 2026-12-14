@@ -35,7 +35,14 @@ from pathlib import Path
 from time import monotonic
 from typing import Any, Callable, Sequence
 
-from scripts.eval.dataset import Case, evaluate_case, load_cases, validate_cases
+from scripts.eval.dataset import (
+    Case,
+    evaluate_case,
+    load_cases,
+    message_role,
+    message_text,
+    validate_cases,
+)
 from scripts.eval.report import render_markdown
 from scripts.eval.stats import compare_reports
 
@@ -196,7 +203,10 @@ def build_messages(case: Case, system_prompt: str) -> tuple[dict[str, str], ...]
     messages: list[dict[str, str]] = []
     if system_prompt.strip():
         messages.append({"role": "system", "content": system_prompt})
-    messages.extend({"role": "user", "content": text} for text in case.messages)
+    for message in case.messages:
+        messages.append(
+            {"role": message_role(message), "content": message_text(message)}
+        )
     return tuple(messages)
 
 

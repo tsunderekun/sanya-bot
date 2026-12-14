@@ -16,7 +16,7 @@ from sanya.database import Database
 from sanya.intent import Mode
 from sanya.repository import Repository
 from sanya.schema import initialize
-from sanya.services.queue import RequestQueue, RestoredMessage
+from sanya.services.queue import EnqueueResult, RequestQueue, RestoredMessage
 
 
 class FakeBot:
@@ -95,6 +95,8 @@ class QueuePersistenceTests(unittest.IsolatedAsyncioTestCase):
         row = await self.queued_row()
         self.assertEqual(row["status"], "done")
         self.assertEqual(row["attempts"], 1)
+        # Текст завершённого задания больше не хранится в payload.
+        self.assertEqual(row["payload"], "{}")
 
     async def test_restart_restores_pending_request_and_processes_it(self):
         queue = RequestQueue(db=self.db)
@@ -212,6 +214,175 @@ class QueuePersistenceTests(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(restarted._queue.qsize(), 0)
         self.assertEqual((await self.queued_row())["status"], "cancelled")
         self.assertIn("restore=expired", "\n".join(logs.output))
+        self.assertEqual((await self.queued_row())["payload"], "{}")
+
+    async def test_enqueue_returns_persist_failed_without_memory_item_on_db_error(self):
+        class FailingDB:
+            async def run(self, fn, *args):
+                raise sqlite3.OperationalError("disk I/O error")
+
+        queue = RequestQueue(db=FailingDB())
+        with self.assertLogs("sanya.services.queue", level="ERROR"):
+            result = await queue.enqueue(self.message(text="не потеряется"))
+        self.assertIs(result, EnqueueResult.PERSIST_FAILED)
+        self.assertEqual(queue._queue.qsize(), 0)
+        self.assertFalse(queue.is_queued(-1001, 7))
+        self.assertIn("Не смог сохранить", result.rejection_message())
+        await queue.close()
+
+    async def test_clear_history_during_processing_survives_restart_without_restore(self):
+        with patch("sanya.services.queue.USER_COOLDOWN_SECONDS", 0):
+            queue = RequestQueue(db=self.db)
+            await queue.enqueue(
+                self.message(chat_id=-1001, user_id=1, message_id=7, text="секрет чата")
+            )
+            await queue.enqueue(
+                self.message(chat_id=-2001, user_id=2, message_id=8, text="другой чат")
+            )
+        await self.db.run(Repository.begin_queued_request, -1001, 7)
+        self.assertEqual((await self.queued_row())["status"], "processing")
+
+        await self.db.run(Repository.clear_history, -1001)
+        queue.drop_chat(-1001)
+        queue.bump_chat(-1001)
+        await queue.flush_persist()
+        await queue.close()
+
+        restarted = RequestQueue(db=self.db)
+        restored = await restarted.restore(self.bot)
+        self.assertEqual(restored, 1)
+        restored_item = restarted._queue.get_nowait()
+        restarted._queue.task_done()
+        self.assertEqual(restored_item.message.chat.id, -2001)
+        self.assertIsNone(await self.queued_row(-1001, 7))
+        payloads = await self.db.run(
+            lambda repo: [
+                r[0]
+                for r in repo.connection.execute(
+                    "SELECT payload FROM queued_requests"
+                ).fetchall()
+            ]
+        )
+        self.assertFalse(any("секрет чата" in payload for payload in payloads))
+        await restarted.close()
+
+    async def test_forgetme_during_processing_removes_user_queue_and_payload(self):
+        with patch("sanya.services.queue.USER_COOLDOWN_SECONDS", 0):
+            queue = RequestQueue(db=self.db)
+            await queue.enqueue(
+                self.message(chat_id=-1001, user_id=1, message_id=7, text="тайна юзера")
+            )
+            await queue.enqueue(
+                self.message(chat_id=-1001, user_id=2, message_id=8, text="не трогать")
+            )
+        await self.db.run(Repository.begin_queued_request, -1001, 7)
+        await self.db.run(Repository.clear_user_data, 1, delete_profile=False)
+        queue.drop_user_everywhere(1)
+        queue.bump_user(1)
+        await queue.flush_persist()
+        await queue.close()
+
+        restarted = RequestQueue(db=self.db)
+        self.assertEqual(await restarted.restore(self.bot), 1)
+        row = restarted._queue.get_nowait()
+        restarted._queue.task_done()
+        self.assertEqual(row.message.message_id, 8)
+        self.assertIsNone(await self.queued_row(-1001, 7))
+        payloads = await self.db.run(
+            lambda repo: [
+                r[0]
+                for r in repo.connection.execute(
+                    "SELECT payload FROM queued_requests"
+                ).fetchall()
+            ]
+        )
+        self.assertFalse(any("тайна юзера" in payload for payload in payloads))
+        self.assertTrue(any("не трогать" in payload for payload in payloads))
+        await restarted.close()
+
+    async def test_reenqueue_after_booru_confirmation_survives_done_mark_and_restart(self):
+        message = self.message(text="/booru cat, solo")
+        queue = RequestQueue(db=self.db)
+        await queue.enqueue(message)
+        await self.run_worker(queue, AsyncMock(return_value=None))
+        self.assertEqual((await self.queued_row())["status"], "done")
+        self.assertTrue(
+            await self.db.run(Repository.is_message_processed, -1001, 7)
+        )
+
+        result = await queue.enqueue(
+            message, force_booru_query="cat, solo", booru_confirmed=True
+        )
+        self.assertIs(result, EnqueueResult.ACCEPTED)
+        row = await self.queued_row()
+        self.assertEqual(row["status"], "queued")
+        payload = json.loads(row["payload"])
+        self.assertEqual(payload["kwargs"]["force_booru_query"], "cat, solo")
+        self.assertTrue(payload["kwargs"]["booru_confirmed"])
+        # Повторный enqueue сбрасывает done-отметку, чтобы restore() увидел строку.
+        processed_status = await self.db.run(
+            lambda repo: repo.connection.execute(
+                "SELECT status FROM processed_messages "
+                "WHERE chat_id = -1001 AND message_id = 7"
+            ).fetchone()["status"]
+        )
+        self.assertEqual(processed_status, "pending")
+        # Краш до завершения подтверждённого задания.
+        await queue.close()
+
+        restarted = RequestQueue(db=self.db)
+        self.assertEqual(await restarted.restore(self.bot), 1)
+        restored = restarted._queue.get_nowait()
+        restarted._queue.task_done()
+        self.assertEqual(restored.force_booru_query, "cat, solo")
+        self.assertTrue(restored.booru_confirmed)
+        await restarted.close()
+
+    async def test_crash_replay_saves_question_once(self):
+        message = self.message(text="Секретный вопрос")
+        queue = RequestQueue(db=self.db)
+        await queue.enqueue(message)
+        await self.db.run(Repository.begin_queued_request, -1001, 7)
+        await queue.close()
+
+        restarted = RequestQueue(db=self.db)
+        self.assertEqual(await restarted.restore(self.bot), 1)
+        restarted._queue.get_nowait()
+        restarted._queue.task_done()
+        # Первый прогон успел сохранить вопрос до краша; replay пишет его снова.
+        for _ in range(2):
+            await self.db.run(
+                Repository.save_message,
+                -1001,
+                7,
+                None,
+                1,
+                "Test",
+                "user",
+                "Секретный вопрос",
+            )
+        count = await self.db.run(
+            lambda repo: repo.connection.execute(
+                "SELECT COUNT(*) FROM messages WHERE chat_id = -1001 "
+                "AND message_id = 7 AND role = 'user'"
+            ).fetchone()[0]
+        )
+        self.assertEqual(count, 1)
+        await restarted.close()
+
+    async def test_cancelled_row_with_payload_is_not_restored_and_payload_cleared(self):
+        queue = RequestQueue(db=self.db)
+        await queue.enqueue(self.message(text="отменённый текст"))
+        queue.bump_chat(-1001)
+        self.assertEqual(queue.drop_chat(-1001), 1)
+        await queue.flush_persist()
+        await queue.close()
+        row = await self.queued_row()
+        self.assertEqual(row["status"], "cancelled")
+        self.assertEqual(row["payload"], "{}")
+        restarted = RequestQueue(db=self.db)
+        self.assertEqual(await restarted.restore(self.bot), 0)
+        await restarted.close()
 
     async def test_drop_chat_and_drop_user_cancel_persisted_rows(self):
         def named(chat_id, user_id, message_id):
@@ -309,3 +480,59 @@ class QueueSchemaMigrationTests(unittest.IsolatedAsyncioTestCase):
         self.assertTrue(await db.run(Repository.is_message_processed, 1, 2))
         pending = await db.run(Repository.pending_queued_requests, 24)
         self.assertEqual(pending[0]["message_id"], 3)
+
+    async def test_legacy_queued_requests_migration_adds_user_id_and_clears_terminal_payload(
+        self,
+    ):
+        directory = self.enterContext(tempfile.TemporaryDirectory())
+        path = Path(directory) / "legacy-queue.db"
+        conn = sqlite3.connect(path)
+        try:
+            conn.row_factory = sqlite3.Row
+            initialize(conn)
+            conn.execute("DROP TABLE queued_requests")
+            conn.execute(
+                """
+                CREATE TABLE queued_requests (
+                    chat_id INTEGER NOT NULL,
+                    message_id INTEGER NOT NULL,
+                    status TEXT NOT NULL DEFAULT 'queued',
+                    payload TEXT NOT NULL DEFAULT '{}',
+                    attempts INTEGER NOT NULL DEFAULT 0,
+                    created_at TIMESTAMP NOT NULL DEFAULT CURRENT_TIMESTAMP,
+                    updated_at TIMESTAMP NOT NULL DEFAULT CURRENT_TIMESTAMP,
+                    PRIMARY KEY (chat_id, message_id)
+                )
+                """
+            )
+            payload = json.dumps(
+                {
+                    "chat": {"id": -1001},
+                    "message_id": 5,
+                    "author": {"id": 77},
+                    "text": "старый текст",
+                }
+            )
+            conn.execute(
+                "INSERT INTO queued_requests (chat_id, message_id, status, payload) "
+                "VALUES (-1001, 5, 'queued', ?)",
+                (payload,),
+            )
+            conn.execute(
+                "INSERT INTO queued_requests (chat_id, message_id, status, payload) "
+                "VALUES (-1001, 6, 'done', ?)",
+                (payload,),
+            )
+            conn.commit()
+        finally:
+            conn.close()
+
+        db = await self.enterAsyncContext(Database(path))
+        queued = await db.run(Repository.get_queued_request, -1001, 5)
+        self.assertEqual(queued["user_id"], 77)
+        done = await db.run(Repository.get_queued_request, -1001, 6)
+        self.assertEqual(done["user_id"], 77)
+        self.assertEqual(done["payload"], "{}")
+        # /forgetme удаляет старую строку по восстановленному user_id.
+        await db.run(Repository.clear_user_data, 77)
+        self.assertIsNone(await db.run(Repository.get_queued_request, -1001, 5))

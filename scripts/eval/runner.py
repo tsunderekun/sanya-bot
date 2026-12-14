@@ -148,10 +148,22 @@ def _metrics(results: list[dict]) -> dict[str, Any]:
     ]
     ok_results = [result for result in evaluated if result.get("status") == "ok"]
 
-    first_pass = sum(
+    # ``first_pass_success`` historically meant "no retry", not "passed on the
+    # first try". Keep it as a deprecated alias for ``no_retry_rate`` and
+    # expose the actual quality metric separately.
+    no_retry = sum(
         1 for result in ok_results if len(result.get("llm_calls") or []) <= 1
     )
-    first_pass_success = first_pass / len(ok_results) if ok_results else 0.0
+    no_retry_rate = no_retry / len(ok_results) if ok_results else 0.0
+    first_pass_quality_count = sum(
+        1
+        for result in ok_results
+        if len(result.get("llm_calls") or []) <= 1
+        and (result.get("quality") or {}).get("passed") is True
+    )
+    first_pass_quality = (
+        first_pass_quality_count / len(ok_results) if ok_results else 0.0
+    )
 
     calls = [len(result.get("llm_calls") or []) for result in evaluated]
     calls_per_request = {
@@ -182,6 +194,9 @@ def _metrics(results: list[dict]) -> dict[str, Any]:
             and not isinstance(result.get("latency_ms"), bool)
         ]
     )
+    # Standard ``run_case`` reports ``queue_wait_ms: null`` because the worker
+    # bypasses ``RequestQueue``. Still aggregate numeric values when present
+    # (older/custom reports or future instrumentation).
     queue_wait = _distribution(
         [
             result.get("queue_wait_ms")
@@ -226,7 +241,10 @@ def _metrics(results: list[dict]) -> dict[str, Any]:
     )
 
     return {
-        "first_pass_success": first_pass_success,
+        # Deprecated alias kept for old reports/consumers.
+        "first_pass_success": no_retry_rate,
+        "no_retry_rate": no_retry_rate,
+        "first_pass_quality": first_pass_quality,
         "llm_calls_per_request": calls_per_request,
         "repeat_4gram_rate": _repeat_4gram_rate(answer_texts),
         "latency_ms": latency,
@@ -1148,6 +1166,10 @@ async def run_case(
         "error": error,
         "fallback": _is_fallback_text(text),
         "command": getattr(case, "command", None),
+        # ``run_case`` calls ``process_chat_message`` directly (except the
+        # command e2e path) and never measures time spent in a queue. Keep
+        # the field explicit as null instead of pretending it was measured.
+        "queue_wait_ms": None,
     }
 
 

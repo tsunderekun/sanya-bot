@@ -10,6 +10,7 @@ from scripts.eval.collect_failures import (
     category_for,
     classify_reason,
     format_summary,
+    is_failure,
     main,
 )
 
@@ -117,6 +118,7 @@ class CollectFailuresParsingTests(unittest.TestCase):
                     "category",
                     "reason",
                     "answer_excerpt",
+                    "redacted",
                 ],
             )
             self.assertEqual(record["case_id"], "joke_printer_no_diagnostics")
@@ -127,6 +129,7 @@ class CollectFailuresParsingTests(unittest.TestCase):
             self.assertEqual(record["category"], "joke")
             self.assertEqual(record["reason"], "missed_fact")
             self.assertEqual(record["answer_excerpt"], "Ответ без нужного слова")
+            self.assertTrue(record["redacted"])
             self.assertNotIn("/secret", lines[0])
             self.assertNotIn("127.0.0.1", lines[0])
             self.assertIn("failures: 1", err)
@@ -212,7 +215,19 @@ class CollectFailuresClassificationTests(unittest.TestCase):
             [
                 _case("ok_case", passed=True, text="хорошо"),
                 _case("allowed_empty", status="empty", passed=True, text=""),
+                _case(
+                    "allowed_overbudget",
+                    status="overbudget",
+                    passed=True,
+                    text="обрезанный ответ",
+                ),
                 _case("failed_empty", status="empty", passed=False, text=""),
+                _case(
+                    "failed_overbudget",
+                    status="overbudget",
+                    passed=False,
+                    text="ответ",
+                ),
                 _case("bad_length", length_ok=False, text="слишком длинно"),
             ]
         )
@@ -227,8 +242,20 @@ class CollectFailuresClassificationTests(unittest.TestCase):
         records = [json.loads(line) for line in out.splitlines() if line]
         self.assertEqual(
             [(r["case_id"], r["reason"]) for r in records],
-            [("failed_empty", "empty"), ("bad_length", "length")],
+            [
+                ("failed_empty", "empty"),
+                ("failed_overbudget", "overbudget"),
+                ("bad_length", "length"),
+            ],
         )
+
+    def test_overbudget_without_verdict_is_a_failure_with_own_reason(self):
+        self.assertEqual(
+            classify_reason(_case("a", status="overbudget")), "overbudget"
+        )
+        case = _case("a", status="overbudget")
+        del case["quality"]["passed"]
+        self.assertTrue(is_failure(case))
 
     def test_category_uses_prefix_then_heuristics(self):
         self.assertEqual(category_for("clarify_01_glaze_to_lift"), "clarify")
@@ -249,6 +276,54 @@ class CollectFailuresClassificationTests(unittest.TestCase):
         self.assertTrue(excerpt.endswith("…"))
         self.assertLessEqual(len(answer_excerpt("x" * 200)), 200)
         self.assertEqual(answer_excerpt("x" * 200), "x" * 200)
+
+    def test_excerpt_redacts_pii_by_default(self):
+        raw = (
+            "пиши @secret_user, https://example.com/private "
+            "+7 999 123-45-67, id 123456789012"
+        )
+        redacted = answer_excerpt(raw)
+        for leaked in (
+            "@secret_user",
+            "example.com",
+            "999",
+            "123456789012",
+        ):
+            self.assertNotIn(leaked, redacted)
+        self.assertIn("[USERNAME]", redacted)
+        self.assertIn("[LINK]", redacted)
+        self.assertIn("[PHONE]", redacted)
+        self.assertIn("[ID]", redacted)
+        self.assertEqual(answer_excerpt(raw, redact=False), " ".join(raw.split()))
+
+    def test_cli_redacts_by_default_and_no_redact_disables_it(self):
+        report = _cli_report(
+            [
+                _case(
+                    "lore_a",
+                    expect_failed=["x"],
+                    text="пиши @secret_user и https://example.com/x",
+                )
+            ]
+        )
+        with tempfile.TemporaryDirectory() as root:
+            path = Path(root) / "run.json"
+            path.write_text(
+                json.dumps(report, ensure_ascii=False), encoding="utf-8"
+            )
+            code, out, _ = _run([str(path)])
+            self.assertEqual(code, 0)
+            record = json.loads(out.strip())
+            self.assertNotIn("secret_user", record["answer_excerpt"])
+            self.assertNotIn("example.com", record["answer_excerpt"])
+            self.assertTrue(record["redacted"])
+
+            code, out, _ = _run([str(path), "--no-redact"])
+            self.assertEqual(code, 0)
+            record = json.loads(out.strip())
+            self.assertIn("secret_user", record["answer_excerpt"])
+            self.assertIn("example.com", record["answer_excerpt"])
+            self.assertFalse(record["redacted"])
 
 
 class CollectFailuresCliTests(unittest.TestCase):

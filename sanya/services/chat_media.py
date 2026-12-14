@@ -50,9 +50,18 @@ def _chat():
 
 
 async def _process_prompt_idea(
-    message: types.Message, bot: Bot, llm: Ollama, *, db=None
+    message: types.Message,
+    bot: Bot,
+    llm: Ollama,
+    *,
+    db=None,
+    is_active: Callable[[], bool] | None = None,
 ):
     chat = _chat()
+
+    def active() -> bool:
+        return is_active is None or bool(is_active())
+
     stop = asyncio.Event()
     typing = asyncio.create_task(chat.keep_typing(bot, message.chat.id, stop))
     try:
@@ -61,6 +70,8 @@ async def _process_prompt_idea(
         except (httpx.HTTPError, TimeoutError, asyncio.TimeoutError, ValueError) as exc:
             logging.info("Prompt idea tag lookup failed: %s", type(exc).__name__)
             tags = []
+        if not active():
+            return
         if tags:
             chosen = random.sample(tags, min(len(tags), random.randint(3, 5)))
             scene = ", ".join(chosen)
@@ -107,9 +118,10 @@ async def _process_prompt_idea(
         if not english_prompt_sections(sections) or any(
             len(s) > 900 for s in sections.values()
         ):
-            await message.reply(
-                "Не получилось собрать обе части идеи. Попробуй ещё раз."
-            )
+            if active():
+                await message.reply(
+                    "Не получилось собрать обе части идеи. Попробуй ещё раз."
+                )
             return
         text = (
             "<b>Positive prompt:</b> "
@@ -117,7 +129,11 @@ async def _process_prompt_idea(
             + "\n<b>Negative prompt:</b> "
             + html.escape(sections["negative"])
         )
+        if not active():
+            return
         if db is not None and await chat.safe_mode(db, message.chat.id):
+            return
+        if not active():
             return
         await bot.send_message(
             message.chat.id,
@@ -230,12 +246,13 @@ async def _handle_media_requests(
 
     # 1.1 Поиск артов на Booru / R34
     if safe and booru_search_query:
-        await message.reply(IMAGE_SEARCH_DISABLED)
+        if active():
+            await message.reply(IMAGE_SEARCH_DISABLED)
         return True, "", ""
     if booru_search_query and len(booru_search_query) >= 2:
         needs_confirmation = requires_confirmation(booru_search_query)
         if needs_confirmation and not booru_confirmed:
-            if not is_proactive:
+            if not is_proactive and active():
                 await chat.ask_booru_confirmation(
                     message, booru_search_query, **({"slop": True} if slop else {})
                 )
@@ -256,9 +273,10 @@ async def _handle_media_requests(
             if needs_tags:
                 resolved = await resolve_r34_tags(booru_search_query, llm)
                 if not resolved:
-                    await message.reply(
-                        "Не получилось подобрать теги. Попробуй описать арт короче или укажи теги через запятую."
-                    )
+                    if active():
+                        await message.reply(
+                            "Не получилось подобрать теги. Попробуй описать арт короче или укажи теги через запятую."
+                        )
                     return True, "", ""
                 booru_search_query = resolved
             seen = await db.run(Repository.recent_booru_ids, message.chat.id)
@@ -305,6 +323,8 @@ async def _handle_media_requests(
                         return True, "", ""
                     if await chat.safe_mode(db, message.chat.id):
                         return True, "", ""
+                    if not active():
+                        return True, "", ""
                     try:
                         await bot.send_photo(
                             message.chat.id,
@@ -315,6 +335,8 @@ async def _handle_media_requests(
                             reply_to_message_id=message.message_id,
                         )
                     except Exception as ex_rep:
+                        if not active():
+                            return True, "", ""
                         if "message to be replied not found" in str(ex_rep).lower():
                             await bot.send_photo(
                                 message.chat.id,
@@ -342,6 +364,8 @@ async def _handle_media_requests(
                         "assistant",
                         f"[Отправил Booru арт '{booru_search_query}'] {caption_text}",
                     )
+                    if not active():
+                        return True, "", ""
                     if (
                         not safe
                         and pic_has_stk
@@ -376,7 +400,8 @@ async def _handle_media_requests(
             stop_typing.set()
             typing_task.cancel()
             await asyncio.gather(typing_task, return_exceptions=True)
-        await message.reply(failure)
+        if active():
+            await message.reply(failure)
         return True, "", ""
 
     # 1.2 Обычный поиск картинок
@@ -390,7 +415,8 @@ async def _handle_media_requests(
 
     if image_search_query and len(image_search_query) >= 2:
         if safe:
-            await message.reply(IMAGE_SEARCH_DISABLED)
+            if active():
+                await message.reply(IMAGE_SEARCH_DISABLED)
             return True, "", ""
         logging.info(
             f"[{message.chat.id}] Поиск картинки по запросу: '{image_search_query}'"
@@ -431,6 +457,8 @@ async def _handle_media_requests(
                             return True, "", ""
                         if await chat.safe_mode(db, message.chat.id):
                             return True, "", ""
+                        if not active():
+                            return True, "", ""
                         await bot.send_photo(
                             message.chat.id,
                             photo=BufferedInputFile(img_bytes, filename="image.jpg"),
@@ -439,6 +467,8 @@ async def _handle_media_requests(
                             reply_to_message_id=message.message_id,
                         )
                     except Exception as ex_rep:
+                        if not active():
+                            return True, "", ""
                         if "message to be replied not found" in str(ex_rep).lower():
                             await bot.send_photo(
                                 message.chat.id,
@@ -468,6 +498,8 @@ async def _handle_media_requests(
                         "assistant",
                         f"[Отправил картинку '{image_search_query}'] {caption_text}",
                     )
+                    if not active():
+                        return True, "", ""
                     # Если модель захотела стикер — отправляем его отдельным стикер-сообщением
                     if pic_has_stk and chat.automatic_sticker(
                         (
@@ -491,14 +523,15 @@ async def _handle_media_requests(
             stop_typing.set()
             await typing_task
         if force_image_query:
-            if img_result:
-                await message.reply("Нашёл картинку, но не смог её отправить.")
-            elif history:
-                await message.reply(
-                    "Других картинок по этому запросу не нашёл. Попробуй уточнить запрос."
-                )
-            else:
-                await message.reply("Картинку по этому запросу не нашёл.")
+            if active():
+                if img_result:
+                    await message.reply("Нашёл картинку, но не смог её отправить.")
+                elif history:
+                    await message.reply(
+                        "Других картинок по этому запросу не нашёл. Попробуй уточнить запрос."
+                    )
+                else:
+                    await message.reply("Картинку по этому запросу не нашёл.")
             return True, "", ""
 
     # --- 2. Чтение картинок (Vision анализ через moondream) ---

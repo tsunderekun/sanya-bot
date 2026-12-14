@@ -3,7 +3,15 @@ import re
 from aiogram.types import Message
 
 from ..database import Database
-from ..lore import INITIAL_KENTS_PROFILES, KENT_ALIASES
+from ..lore import (
+    CONFIRMED_HARDWARE,
+    INITIAL_KENTS_PROFILES,
+    KENT_ALIASES,
+    VITYA_GPU_BOARD,
+    VITYA_GPU_MODEL,
+    VITYA_GPU_WATT,
+    VITYA_UID,
+)
 from ..repository import AmbiguousUsername
 
 KENTS_QUESTION = re.compile(
@@ -135,6 +143,81 @@ _GENERIC_WORDS = {
 
 _MIN_FACT_LEN = 8
 
+# Topic synonyms let "какая видеокарта?" match rows that only name a model
+# ("RTX 3070 Ti") or "какой процессор?" match "i5-10400F".
+_TOPIC_GROUPS = (
+    (
+        "gpu",
+        re.compile(
+            r"\b(?:видеокарт\w*|видюх\w*|видях\w*|графическ\w*|gpu|geforce|"
+            r"radeon|(?:rtx|gtx|rx|arc)(?:\s*\d{3,4}\w*)?)\b",
+            re.I,
+        ),
+    ),
+    (
+        "cpu",
+        re.compile(
+            r"\b(?:процессор\w*|проц\w*|cpu|ryzen|core|"
+            r"i[3579](?:[-\s]?\d{3,5}\w*)?)\b",
+            re.I,
+        ),
+    ),
+    (
+        "monitor",
+        re.compile(
+            r"\b(?:монитор\w*|моник\w*|экран\w*|диспле\w*|диагонал\w*|"
+            r"матриц\w*|дюйм\w*)\b",
+            re.I,
+        ),
+    ),
+    (
+        "phone",
+        re.compile(
+            r"\b(?:телефон\w*|трубк\w*|смартфон\w*|мобил\w*|s23u?|"
+            r"iphone\w*|galaxy|samsung|xiaomi|redmi|poco)\b",
+            re.I,
+        ),
+    ),
+    (
+        "platform",
+        re.compile(
+            r"\b(?:материнк\w*|материнск\w*|матплат\w*|чипсет\w*|сокет\w*|"
+            r"lga\s*\d{3,4}\w*|x99|x79|b[34567][56]0|a[35]20|z[67][789]0|"
+            r"h[4567][167]0|am[45])\b",
+            re.I,
+        ),
+    ),
+    (
+        "storage",
+        re.compile(
+            r"\b(?:накопител\w*|ссд\w*|ssd\w*|hdd\w*|ж[её]стк\w*|диск\w*)\b",
+            re.I,
+        ),
+    ),
+    (
+        "ram",
+        re.compile(r"\b(?:озу|оперативк\w*|памят\w*|ram|ddr\d?)\b", re.I),
+    ),
+    (
+        "psu",
+        re.compile(r"\b(?:блок\s+питания|бп|psu)\b", re.I),
+    ),
+    (
+        "laptop",
+        re.compile(r"\b(?:ноутбук\w*|ноут\w*|лэптоп\w*|laptop\w*)\b", re.I),
+    ),
+)
+
+# Confirmed static facts from lore.py, used directly for built-in profiles.
+_CONFIRMED_STATIC_FACTS = {
+    uid: (f"Подтверждённое железо: {text}",)
+    for uid, text in CONFIRMED_HARDWARE.items()
+}
+_CONFIRMED_STATIC_FACTS[VITYA_UID] = (
+    f"Видеокарта: {VITYA_GPU_BOARD} {VITYA_GPU_MODEL}, {VITYA_GPU_WATT}.",
+    f"Процессор: i5-10400F + GTX 1060 3 ГБ или Ryzen 7 5700X + {VITYA_GPU_MODEL}.",
+)
+
 
 def _split_facts(rows):
     """Split long profile strings into sentence-sized facts for ranking."""
@@ -177,7 +260,11 @@ def _anchors(text):
 
 def _topic_words(text):
     # Loose inflection matching only for topical lore, not for ordinary chatter.
-    return {word[:4] if word.isalpha() else word for word in _anchors(text)}
+    words = {word[:4] if word.isalpha() else word for word in _anchors(text)}
+    for tag, pattern in _TOPIC_GROUPS:
+        if pattern.search(text):
+            words.add(f"tag:{tag}")
+    return words
 
 
 def _pick_rows(rows, text, *, overview=False, limit=4):
@@ -239,6 +326,58 @@ def _person(repo, uid, chat_id, text, reply_user):
     return target if target and _in_scope(repo, target, chat_id, uid) else None
 
 
+_BASE_PROFILE_MARKERS = {
+    VITYA_UID: (
+        VITYA_GPU_MODEL,
+        VITYA_GPU_BOARD,
+        VITYA_GPU_WATT,
+        "i5-10400F",
+        "Ryzen 7 5700X",
+    ),
+    233155465: ("i5-8300H", "GTX 1050"),
+}
+
+
+def _entry_field(entry, key, default=None):
+    try:
+        return entry[key]
+    except (KeyError, IndexError, TypeError):
+        return default
+
+
+def _base_profile_rows(uid, entries):
+    """Detect the built-in dossier even when an old DB stored older wording."""
+    base = INITIAL_KENTS_PROFILES[uid]["notes"]
+
+    def norm(value):
+        return " ".join((value or "").split()).casefold().replace("ё", "е")
+
+    base_norm = norm(base)
+    base_tokens = set(re.findall(r"[a-zа-я0-9]{4,}", base_norm))
+    markers = tuple(marker.casefold() for marker in _BASE_PROFILE_MARKERS.get(uid, ()))
+    for entry in entries or ():
+        content = _entry_field(entry, "content")
+        if not isinstance(content, str):
+            continue
+        entry_norm = norm(content)
+        if not entry_norm:
+            continue
+        if entry_norm == base_norm:
+            return [base]
+        if any(marker in entry_norm for marker in markers):
+            return [base]
+        if len(entry_norm) >= 60:
+            tokens = set(re.findall(r"[a-zа-я0-9]{4,}", entry_norm))
+            if len(tokens & base_tokens) >= max(3, len(base_tokens) // 5):
+                return [base]
+            if _entry_field(entry, "added_by") == 0:
+                return [base]
+    if not entries or len(entries) == 1:
+        # Old schemas stored the single built-in dossier with legacy wording.
+        return [base]
+    return []
+
+
 def _person_note(
     repo, profile, chat_id, uid, text, *, brief=False, about_author=False, overview=True
 ):
@@ -253,11 +392,9 @@ def _person_note(
             or not repo.count_user_chat_messages(chat_id, profile["user_id"])
         )
     ):
-        rows = [
-            entry["content"]
-            for entry in repo.get_kent_fact_entries(profile["user_id"])
-            if entry["content"] == INITIAL_KENTS_PROFILES[profile["user_id"]]["notes"]
-        ]
+        entries = repo.get_kent_fact_entries(profile["user_id"])
+        rows = _base_profile_rows(profile["user_id"], entries)
+        rows.extend(_CONFIRMED_STATIC_FACTS.get(profile["user_id"], ()))
     else:
         rows = (profile["persona_notes"] or "").splitlines()
     facts = _split_facts(rows)
@@ -312,12 +449,28 @@ _CLOSE_RELATION = re.compile(
     r"дружеск\w*\s+(?:стёб|стеб|подкол)\w*",
     re.I,
 )
+_NOT_CLOSE_RELATION = re.compile(
+    r"\bне\s+(?:\w+\s+){0,2}(?:близк\w*|кореш\w*|друг\w*|дружбан\w*)",
+    re.I,
+)
+_NO_BANTER = re.compile(
+    r"\bбез\s+подкол\w*|\bне\s+подкалыв\w*|\bбез\s+чужих\s+мемов|"
+    r"\bпокупател\w*",
+    re.I,
+)
+_NO_BANTER_UIDS = frozenset({207620287})  # Колян/Nikolay: без подколов
 
 
 def _relationship_note(profile) -> str:
     """Compact author relationship/tone for group chats; no dossier facts."""
     uid = profile["user_id"]
     notes_text = (profile["persona_notes"] or "").strip()
+    if (
+        uid in _NO_BANTER_UIDS
+        or _NO_BANTER.search(notes_text)
+        or _NOT_CLOSE_RELATION.search(notes_text)
+    ):
+        return ""
     known = uid in INITIAL_KENTS_PROFILES
     if not (known or _CLOSE_RELATION.search(notes_text)):
         return ""

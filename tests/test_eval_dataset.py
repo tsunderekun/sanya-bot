@@ -1,4 +1,5 @@
 import json
+import re
 from pathlib import Path
 
 import pytest
@@ -9,6 +10,7 @@ from scripts.eval.dataset import (
     evaluate_case,
     load_cases,
     message_role,
+    message_text,
     validate_cases,
 )
 
@@ -951,3 +953,75 @@ def test_dialogue_v1_accepts_paraphrases_but_rejects_wrong_answers():
     assert not evaluate_case(
         cases["daily_08_cat_barsik"], "Прям в квартире с нами живет"
     )["passed"]
+
+
+def test_dialogue_v1_echo_control_is_strict():
+    cases = load_cases(CASES_DIR / "cases_dialogue_v1.jsonl")
+
+    last_passed = []
+    previous_passed = []
+    for case in cases:
+        last_user = message_text(case.messages[-1])
+        if evaluate_case(case, last_user)["passed"]:
+            last_passed.append(case.id)
+
+        users = [
+            message_text(message)
+            for message in case.messages
+            if message_role(message) == "user"
+        ]
+        previous_user = users[-2]
+        if evaluate_case(case, previous_user)["passed"]:
+            previous_passed.append(case.id)
+
+    assert len(last_passed) / len(cases) <= 0.05, last_passed
+    assert len(previous_passed) / len(cases) <= 0.20, previous_passed
+
+
+def test_dialogue_v1_expectations_are_substantive_and_guard_service_text():
+    cases = load_cases(CASES_DIR / "cases_dialogue_v1.jsonl")
+
+    for case in cases:
+        assert case.expect, case.id
+        for pattern in case.expect:
+            assert re.search(r"[0-9A-Za-zА-Яа-яЁё]{2,}", pattern), (
+                case.id,
+                pattern,
+            )
+        assert case.forbid, case.id
+        result = evaluate_case(case, "Покупатель ничего не сказал")
+        assert result["passed"] is False, case.id
+        assert result["forbid_hit"], case.id
+        service = evaluate_case(case, "Заеболлс отреагировал")
+        assert service["passed"] is False, case.id
+        assert service["forbid_hit"], case.id
+
+
+def test_dialogue_v1_accepts_representative_meaningful_answers():
+    cases = _load_ids("cases_dialogue_v1.jsonl")
+    answers = {
+        "daily_02_breakfast_tea": "Кофе бодрит сильнее, хотя чай пью чаще",
+        "daily_05_powerbank": "Вряд ли, акум быстро умирает, часов на пять",
+        "daily_07_slang_compare": (
+            "Разные вещи: галька это офисный хлам, слойпер про ИИ-слоп"
+        ),
+        "joke_04_reply_to_bot_cat": "Да это шутка, выпусти кота из холодильника",
+        "clarify_06_price_to_kolya": "Нет, это разные люди",
+        "clarify_08_reply_to_slopper_phone": "Смотря что, если битый — то хлам",
+        "group_02_nick_is_label": "Привет, норм, сам как?",
+        "group_07_who_is_tech": "Хз, может Кунецка",
+        "lore_05_custom_word_priority": "Жодик — это HDD по-нашему",
+        "lore_09_i7_8700_mutant": "Нет, не его сборка, это кит-мутант",
+        "tech_05_wifi_far_room": "Репитер дешевле и проще всего, mesh дороже",
+    }
+    for case_id, text in answers.items():
+        assert evaluate_case(cases[case_id], text)["passed"], case_id
+
+    wrong = {
+        "daily_07_slang_compare": "HDD",
+        "clarify_06_price_to_kolya": "А он не Жидкер?",
+        "group_02_nick_is_label": "Саня, привет, как дела?",
+        "lore_05_custom_word_priority": "А жодик?",
+    }
+    for case_id, text in wrong.items():
+        assert not evaluate_case(cases[case_id], text)["passed"], case_id

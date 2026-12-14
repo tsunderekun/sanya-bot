@@ -156,9 +156,23 @@ def _metrics_section(report: dict, summary: dict) -> list[str]:
     latency = metrics.get("latency_ms")
     queue_wait = metrics.get("queue_wait_ms")
 
+    no_retry = metrics.get("no_retry_rate", metrics.get("first_pass_success"))
+    queue_wait_count = (
+        queue_wait.get("count")
+        if isinstance(queue_wait, dict)
+        and _is_number(queue_wait.get("count"))
+        else 0
+    )
+    queue_wait_text = (
+        f"{_metric_dist(queue_wait, 'p50')} / {_metric_dist(queue_wait, 'p95')}"
+    )
+    if queue_wait_count == 0:
+        queue_wait_text += " (не измеряется)"
+
     lines += ["| Метрика | Значение |", "| --- | --- |"]
+    lines.append(f"| no_retry_rate | {_ratio(no_retry)} |")
     lines.append(
-        f"| first_pass_success | {_ratio(metrics.get('first_pass_success'))} |"
+        f"| first_pass_quality | {_ratio(metrics.get('first_pass_quality'))} |"
     )
     lines.append(f"| llm_calls_per_request | {calls_text} |")
     lines.append(
@@ -168,10 +182,7 @@ def _metrics_section(report: dict, summary: dict) -> list[str]:
         "| latency p50 / p95, мс | "
         f"{_metric_dist(latency, 'p50')} / {_metric_dist(latency, 'p95')} |"
     )
-    lines.append(
-        "| queue_wait p50 / p95, мс | "
-        f"{_metric_dist(queue_wait, 'p50')} / {_metric_dist(queue_wait, 'p95')} |"
-    )
+    lines.append(f"| queue_wait p50 / p95, мс | {queue_wait_text} |")
     lines.append(f"| empty_rate | {_ratio(metrics.get('empty_rate'))} |")
     lines.append(f"| fallback_rate | {_ratio(metrics.get('fallback_rate'))} |")
     lines.append(

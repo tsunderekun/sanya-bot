@@ -39,6 +39,14 @@ python -m scripts.eval.cli compare \
 `group_*` (8), `lore_*` (10), `tech_*` (6). У части кейсов проверяется
 подхват предыдущего ответа ассистента или реплай на него через `reply_to`.
 
+`expect` в `dialogue_v1` ужесточён под смысл ответа: для вопросов да/нет
+нужен признак ответа плюс суть, для фактов — конкретика, которой нет в самом
+вопросе. В `forbid` всех кейсов добавлены дословное эхо текущего вопроса и
+служебные фразы вроде «Покупатель ничего не сказал» / «Заеболлс
+отреагировал». Контроль в `tests/test_eval_dataset.py` проверяет, что эхо
+последней и предыдущей реплики пользователя почти не проходит набор (сейчас
+0/50 и 7/50 соответственно).
+
 `run` по умолчанию стучится в `http://127.0.0.1:11434` и модель
 `sanya-huihui:latest`. Для серверной Ollama из другого места поднимите туннель:
 
@@ -117,8 +125,13 @@ python -m scripts.eval.cli run --base-url http://127.0.0.1:11435
 В JSON-отчёт добавляется блок `metrics` (и дублируется в `summary.metrics`),
 а в markdown — краткая секция «Метрики»:
 
-- `first_pass_success` — доля кейсов со статусом `ok`, где был не больше
-  одного вызова LLM (`llm_calls <= 1`).
+- `no_retry_rate` — доля кейсов со статусом `ok`, где был не больше одного
+  вызова LLM (`llm_calls <= 1`). Это метрика отсутствия ретрая, а не качества.
+- `first_pass_quality` — доля кейсов со статусом `ok`, которые одновременно
+  прошли проверку качества (`quality.passed == true`) и уложились в один
+  вызов LLM. База — те же `ok`-кейсы, что и у `no_retry_rate`.
+- `first_pass_success` — устаревший алиас `no_retry_rate` (сохранён для
+  совместимости со старыми отчётами и потребителями).
 - `llm_calls_per_request` — среднее и медиана числа вызовов LLM на
   оцениваемый запрос (`status` не `error`/`timeout`; детерминированные кейсы
   считаются как 0 вызовов).
@@ -127,8 +140,12 @@ python -m scripts.eval.cli run --base-url http://127.0.0.1:11435
   модели не учитываются.
 - `latency_ms.p50` / `latency_ms.p95` — задержка по LLM-зависимым кейсам
   (там, где `llm_calls` не пуст).
-- `queue_wait_ms.p50` / `queue_wait_ms.p95` — ожидание в очереди, если
-  в результатах есть поле `queue_wait_ms`; иначе `null`.
+- `queue_wait_ms.p50` / `queue_wait_ms.p95` — агрегируется только по
+  числовым значениям `queue_wait_ms`, если они есть в результатах (старые или
+  кастомные отчёты). Штатный `run_case` вызывает `process_chat_message` напрямую
+  и очередь не измеряет, поэтому пишет `queue_wait_ms: null`, а метрика честно
+  получает `count: 0` / `p50: null` / `p95: null` (в markdown — «не
+  измеряется»).
 - `empty_rate`, `fallback_rate`, `empty_or_fallback_rate` — доли пустых
   ответов, известных fallback-реплик пайплайна и любого из этих исходов
   среди оцениваемых кейсов.
@@ -278,8 +295,9 @@ python -m scripts.eval.cli coverage --cases scripts/eval/cases_v14.jsonl \
 
 ## Корпус ошибок
 
-`collect_failures` собирает обезличенный корпус упавших кейсов из одного или
-нескольких JSON-отчётов `scripts.eval.cli run` и `scripts.finetune.eval_lfm3`:
+`collect_failures` собирает обезличенный (редактированный) корпус упавших
+кейсов из одного или нескольких JSON-отчётов `scripts.eval.cli run` и
+`scripts.finetune.eval_lfm3`:
 
 ```bash
 python -m scripts.eval.collect_failures artifacts/eval/run.json
@@ -291,15 +309,24 @@ python -m scripts.eval.collect_failures run.json lfm.json \
 Формат по умолчанию — JSONL (`--format md` даёт markdown-таблицу); поля
 записи: `case_id`, `dataset` (только имя датасета из `manifest`, без путей),
 `model` (из кейса/`manifest`), `seed`, `status`, `category` (префикс `id`
-или эвристика по ключевым словам), `reason` (`error`, `timeout`, `empty`,
-`forbidden` по `forbid_hit`, `missed_fact` по `expect_failed`, `length`) и
-`answer_excerpt` (до 200 символов, пробелы схлопнуты). Служебные поля вроде
-`dataset_path`, `base_url` и текста ошибок в корпус не попадают.
+или эвристика по ключевым словам), `reason` (`error`, `timeout`,
+`overbudget`, `empty`, `forbidden` по `forbid_hit`, `missed_fact` по
+`expect_failed`, `length`), `answer_excerpt` (до 200 символов, пробелы
+схлопнуты) и `redacted` (bool). По умолчанию `answer_excerpt` проходит через
+`sanitize_pii` из `scripts/finetune/export_telegram_sft.py`: ссылки,
+`@username`, телефоны и длинные числовые ID заменяются на `[LINK]`,
+`[USERNAME]`, `[PHONE]`, `[ID]`; `--no-redact` отключает маскирование.
+Служебные поля вроде `dataset_path`, `base_url` и текста ошибок в корпус не
+попадают. Приоритет у `quality.passed`: разрешённый пустой ответ
+(`allow_empty`) и принятый `overbudget`-кейс с `passed: true` ошибкой не
+считаются; проваленный `overbudget` получает отдельную метку `overbudget`,
+а не `length`.
 
 Сводка по причинам и категориям всегда печатается в stderr; с `--summary`
 она дополнительно выводится в stdout, если корпус пишется в `--out`.
-Фильтры: `--model`, `--reason`, `--limit`. Отсутствующий файл, битый JSON
-или JSON без списка `cases` дают ошибку и код возврата 1.
+Фильтры: `--model`, `--reason`, `--limit`, `--redact/--no-redact`.
+Отсутствующий файл, битый JSON или JSON без списка `cases` дают ошибку и код
+возврата 1.
 
 ## Ограничения MVP
 

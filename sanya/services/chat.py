@@ -75,6 +75,9 @@ from .chat_directives import (
     _SANYA_PHONE_QUESTION as _SANYA_PHONE_QUESTION,
 )
 from .chat_directives import (
+    _SANYA_WORK_QUESTION as _SANYA_WORK_QUESTION,
+)
+from .chat_directives import (
     _TOPIC_DEFLECTION as _TOPIC_DEFLECTION,
 )
 from .chat_directives import (
@@ -190,6 +193,8 @@ async def process_chat_message(
     def active() -> bool:
         return is_active is None or bool(is_active())
 
+    burst_extra = {"is_active": active} if is_active is not None else {}
+
     request_started = monotonic()
     if not active():
         return
@@ -205,9 +210,10 @@ async def process_chat_message(
         return
     if prompt_idea:
         if db is not None and await safe_mode(db, message.chat.id):
-            await message.reply(IDEA_DISABLED)
+            if active():
+                await message.reply(IDEA_DISABLED)
             return
-        await _process_prompt_idea(message, bot, llm, db=db)
+        await _process_prompt_idea(message, bot, llm, db=db, is_active=active)
         return
     addressing = await resolve_addressing(message, bot=bot, bot_user=bot_user)
     if addressing is None:
@@ -417,7 +423,12 @@ async def process_chat_message(
                 if not safe and await safe_mode(db, chat_id):
                     return
                 sent_ids = await send_burst_messages(
-                    bot, chat_id, message.message_id, result, is_detailed=True
+                    bot,
+                    chat_id,
+                    message.message_id,
+                    result,
+                    is_detailed=True,
+                    **burst_extra,
                 )
                 if not active():
                     return
@@ -551,8 +562,13 @@ async def process_chat_message(
             return []
         if not sent_ids:
             sent_ids = await send_burst_messages(
-                bot, chat_id, message.message_id, text, is_detailed=detailed,
+                bot,
+                chat_id,
+                message.message_id,
+                text,
+                is_detailed=detailed,
                 **({"compact": True} if force_gpu_query else {}),
+                **burst_extra,
             )
         if not active():
             return []
@@ -666,10 +682,7 @@ async def process_chat_message(
         if _VITYA_MENTION.search(query_text) and re.search(r"(?i)8700", query_text):
             await send_answer(VITYA_8700_FACT)
             return
-        if re.search(
-            r"(?i)где\s+работаешь|кем\s+работаешь|в\s+офисе|твоя\s+работа",
-            query_text,
-        ):
+        if _SANYA_WORK_QUESTION.search(query_text):
             await send_answer("Нигде не работаю, живу на пенсию, ремонты и перекуп")
             return
 

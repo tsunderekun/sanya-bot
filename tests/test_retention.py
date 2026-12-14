@@ -143,6 +143,113 @@ class RetentionTests(unittest.IsolatedAsyncioTestCase):
                 )
                 self.assertEqual(removed, 0)
 
+    async def test_burst_parts_are_kept_as_group_when_body_part_is_old(self):
+        with tempfile.TemporaryDirectory() as root:
+            async with Database(Path(root) / "memory.db") as db:
+                await _save(db, -100, 1, content="вопрос")
+                # Все части burst имеют reply_to_id=1; текст только у первой.
+                await db.run(Repository.save_chat_answer, -100, [2, 3, 4], 1, 99, "тело")
+                for mid in (2, 3):
+                    await db.run(
+                        lambda repo, mid=mid: repo.connection.execute(
+                            "UPDATE messages SET created_at = datetime('now', '-30 days') "
+                            "WHERE chat_id = -100 AND message_id = ?",
+                            (mid,),
+                        )
+                    )
+
+                removed = await db.run(
+                    prune_chat_history, -100, keep_last=1, retention_days=7
+                )
+
+                self.assertEqual(removed, 0)
+                rows = await db.run(
+                    lambda repo: repo.connection.execute(
+                        "SELECT message_id, content FROM messages "
+                        "WHERE chat_id = -100 ORDER BY message_id"
+                    ).fetchall()
+                )
+                self.assertEqual([r[0] for r in rows], [1, 2, 3, 4])
+                self.assertEqual(rows[1][1], "тело")
+
+    async def test_retention_days_protects_ancestors_of_recent_messages_below_boundary(
+        self,
+    ):
+        with tempfile.TemporaryDirectory() as root:
+            async with Database(Path(root) / "memory.db") as db:
+                await _save(db, -100, 1, content="старый предок")
+                await _save(db, -100, 2, reply_to_id=1, content="недавний ответ")
+                await _save(db, -100, 3, content="новейший старый")
+                await db.run(
+                    lambda repo: repo.connection.execute(
+                        "UPDATE messages SET created_at = datetime('now', '-30 days') "
+                        "WHERE chat_id = -100 AND message_id IN (1, 3)"
+                    )
+                )
+                await db.run(
+                    lambda repo: repo.connection.execute(
+                        "UPDATE messages SET created_at = datetime('now', '-1 day') "
+                        "WHERE chat_id = -100 AND message_id = 2"
+                    )
+                )
+
+                # keep_last=1 удерживает только mid3; mid2 недавний по возрасту,
+                # поэтому его предок mid1 тоже не должен удаляться.
+                removed = await db.run(
+                    prune_chat_history, -100, keep_last=1, retention_days=7
+                )
+
+                self.assertEqual(removed, 0)
+                rows = await db.run(
+                    lambda repo: repo.connection.execute(
+                        "SELECT message_id FROM messages WHERE chat_id = -100 "
+                        "ORDER BY message_id"
+                    ).fetchall()
+                )
+                self.assertEqual([r[0] for r in rows], [1, 2, 3])
+
+    async def test_media_rows_with_zero_message_id_do_not_protect_each_other(self):
+        with tempfile.TemporaryDirectory() as root:
+            async with Database(Path(root) / "memory.db") as db:
+                await db.run(
+                    Repository.save_message,
+                    -100,
+                    0,
+                    1,
+                    99,
+                    "Саня Пониёб",
+                    "assistant",
+                    "старое медиа",
+                )
+                await db.run(
+                    Repository.save_message,
+                    -100,
+                    0,
+                    1,
+                    99,
+                    "Саня Пониёб",
+                    "assistant",
+                    "новое медиа",
+                )
+                await db.run(
+                    lambda repo: repo.connection.execute(
+                        "UPDATE messages SET created_at = datetime('now', '-30 days') "
+                        "WHERE chat_id = -100 AND content = 'старое медиа'"
+                    )
+                )
+
+                removed = await db.run(
+                    prune_chat_history, -100, keep_last=1, retention_days=7
+                )
+
+                self.assertEqual(removed, 1)
+                rows = await db.run(
+                    lambda repo: repo.connection.execute(
+                        "SELECT content FROM messages WHERE chat_id = -100"
+                    ).fetchall()
+                )
+                self.assertEqual([r[0] for r in rows], ["новое медиа"])
+
     async def test_prune_all_chats_prunes_each_chat(self):
         with tempfile.TemporaryDirectory() as root:
             async with Database(Path(root) / "memory.db") as db:

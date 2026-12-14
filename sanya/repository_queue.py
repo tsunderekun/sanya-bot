@@ -1,24 +1,53 @@
+import json
+
+QUEUED_TERMINAL_STATUSES = ("done", "failed", "cancelled")
+
+
 class QueueMixin:
     # --- Очередь принятых запросов (переживает рестарт) ---------------------
 
     def save_queued_request(
-        self, chat_id: int, message_id: int, payload: str
+        self,
+        chat_id: int,
+        message_id: int,
+        payload: str,
+        user_id: int | None = None,
     ) -> None:
         """Запоминает принятое задание; повторный enqueue перезаписывает его."""
+        if user_id is None:
+            try:
+                data = json.loads(payload or "{}")
+                author = data.get("author") if isinstance(data, dict) else None
+                user_id = int((author or {}).get("id") or 0) or None
+            except (TypeError, ValueError, AttributeError):
+                user_id = None
         with self.connection as conn:
             conn.execute(
-                "INSERT INTO queued_requests (chat_id, message_id, status, payload) "
-                "VALUES (?, ?, 'queued', ?) "
+                "INSERT INTO queued_requests "
+                "(chat_id, message_id, user_id, status, payload) "
+                "VALUES (?, ?, ?, 'queued', ?) "
                 "ON CONFLICT(chat_id, message_id) DO UPDATE SET "
-                "status = 'queued', payload = excluded.payload, attempts = 0, "
+                "user_id = excluded.user_id, status = 'queued', "
+                "payload = excluded.payload, attempts = 0, "
                 "updated_at = CURRENT_TIMESTAMP",
-                (chat_id, message_id, payload),
+                (chat_id, message_id, user_id, payload),
+            )
+            # Повторный enqueue после подтверждения (например, booru) должен
+            # пережить рестарт: сбрасываем done-отметку исходного сообщения
+            # обратно в pending, иначе pending_queued_requests его отфильтрует.
+            conn.execute(
+                "INSERT INTO processed_messages (chat_id, message_id, status) "
+                "VALUES (?, ?, 'pending') "
+                "ON CONFLICT(chat_id, message_id) DO UPDATE SET "
+                "status = 'pending', processed_at = CURRENT_TIMESTAMP",
+                (chat_id, message_id),
             )
 
     def get_queued_request(self, chat_id: int, message_id: int):
         return self.connection.execute(
-            "SELECT chat_id, message_id, status, payload, attempts, created_at "
-            "FROM queued_requests WHERE chat_id = ? AND message_id = ?",
+            "SELECT chat_id, message_id, user_id, status, payload, attempts, "
+            "created_at FROM queued_requests "
+            "WHERE chat_id = ? AND message_id = ?",
             (chat_id, message_id),
         ).fetchone()
 
@@ -26,6 +55,13 @@ class QueueMixin:
         self, chat_id: int, message_id: int, status: str
     ) -> int:
         with self.connection as conn:
+            if status in QUEUED_TERMINAL_STATUSES:
+                return conn.execute(
+                    "UPDATE queued_requests SET status = ?, payload = '{}', "
+                    "updated_at = CURRENT_TIMESTAMP "
+                    "WHERE chat_id = ? AND message_id = ?",
+                    (status, chat_id, message_id),
+                ).rowcount
             return conn.execute(
                 "UPDATE queued_requests SET status = ?, updated_at = CURRENT_TIMESTAMP "
                 "WHERE chat_id = ? AND message_id = ?",
@@ -53,12 +89,14 @@ class QueueMixin:
 
         Строки, чьё сообщение уже отмечено done, не возвращаются: краш между
         записью ответа и сменой статуса не должен повторять готовый ответ.
+        Повторный enqueue сбрасывает done-отметку в pending в save_queued_request.
+        Отменённые задания окончательно исключены.
         """
         cutoff = f"-{max(0, int(max_age_hours))} hours"
         return list(
             self.connection.execute(
-                "SELECT q.chat_id, q.message_id, q.status, q.payload, q.attempts, "
-                "q.created_at, "
+                "SELECT q.chat_id, q.message_id, q.user_id, q.status, q.payload, "
+                "q.attempts, q.created_at, "
                 "CASE WHEN q.created_at <= datetime('now', ?) THEN 1 ELSE 0 END "
                 "AS expired "
                 "FROM queued_requests AS q "
@@ -75,7 +113,7 @@ class QueueMixin:
         cutoff = f"-{max(0, int(max_age_hours))} hours"
         with self.connection as conn:
             return conn.execute(
-                "UPDATE queued_requests SET status = 'cancelled', "
+                "UPDATE queued_requests SET status = 'cancelled', payload = '{}', "
                 "updated_at = CURRENT_TIMESTAMP "
                 "WHERE status IN ('queued', 'processing') "
                 "AND created_at <= datetime('now', ?)",
@@ -86,6 +124,10 @@ class QueueMixin:
         """Удаляет давно завершённые задания, оставляя активные."""
         cutoff = f"-{max(0, int(older_than_days))} days"
         with self.connection as conn:
+            conn.execute(
+                "UPDATE queued_requests SET payload = '{}' "
+                "WHERE status IN ('done', 'failed', 'cancelled') AND payload != '{}'"
+            )
             return conn.execute(
                 "DELETE FROM queued_requests "
                 "WHERE status IN ('done', 'failed', 'cancelled') "

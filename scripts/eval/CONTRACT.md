@@ -227,11 +227,13 @@ async def run_cases(cases: list[Case], config: RunConfig) -> dict
 
 ```python
 {
-  "first_pass_success": float,  # доля status=ok с len(llm_calls)<=1
+  "first_pass_success": float,  # deprecated alias no_retry_rate
+  "no_retry_rate": float,       # доля status=ok с len(llm_calls)<=1 (не качество)
+  "first_pass_quality": float,  # доля status=ok с passed и len(llm_calls)<=1
   "llm_calls_per_request": {"mean": float|None, "median": float|None, "total": int},
   "repeat_4gram_rate": float|None,  # доля повторных 4-грамм по ответам assistant
-  "latency_ms": {"p50": float|None, "p95": float|None, "count": int},  # только llm_calls!=[] 
-  "queue_wait_ms": {"p50": float|None, "p95": float|None, "count": int},  # если есть в результатах
+  "latency_ms": {"p50": float|None, "p95": float|None, "count": int},  # только llm_calls!=[]
+  "queue_wait_ms": {"p50": float|None, "p95": float|None, "count": int},  # по числовым queue_wait_ms, иначе count=0
   "empty_rate": float,
   "fallback_rate": float,
   "empty_or_fallback_rate": float,
@@ -244,8 +246,10 @@ async def run_cases(cases: list[Case], config: RunConfig) -> dict
 `llm_calls`; токены — `[0-9a-zA-Zа-яё]+` в нижнем регистре, повторные
 вхождения сверх первого делятся на общее число 4-грамм (`None`, если 4-грамм
 нет). `latency_ms` — по всем результатам с непустым `llm_calls`;
-`queue_wait_ms` — по числовым `queue_wait_ms`, если поле появится в
-результатах. `fallback` определяется по известным fallback-репликам
+`queue_wait_ms` — по числовым `queue_wait_ms`, если поле есть в результатах;
+штатный `run_case` пишет `queue_wait_ms: null` (прямой вызов пайплайна без
+очереди), поэтому обычно `count: 0` и `p50/p95: null`. `fallback`
+определяется по известным fallback-репликам
 пайплайна (`CHAT_FALLBACK`, `CHAT_FAILURE_REPLIES`, пинованные/технические
 префиксы), пустой ответ — по `status == "empty"` или пустому `text`.
 

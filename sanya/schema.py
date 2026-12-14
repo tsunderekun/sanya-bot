@@ -1,3 +1,5 @@
+import json
+
 from .lore import INITIAL_CHATS_LORE, INITIAL_KENTS_PROFILES
 
 
@@ -247,6 +249,7 @@ def initialize(conn):
         CREATE TABLE IF NOT EXISTS queued_requests (
             chat_id INTEGER NOT NULL,
             message_id INTEGER NOT NULL,
+            user_id INTEGER,
             status TEXT NOT NULL DEFAULT 'queued',
             payload TEXT NOT NULL DEFAULT '{}',
             attempts INTEGER NOT NULL DEFAULT 0,
@@ -255,9 +258,42 @@ def initialize(conn):
             PRIMARY KEY (chat_id, message_id)
         )
     """)
+    queued_columns = {
+        row[1] for row in conn.execute("PRAGMA table_info(queued_requests)")
+    }
+    if "user_id" not in queued_columns:
+        conn.execute("ALTER TABLE queued_requests ADD COLUMN user_id INTEGER")
+    # Старые строки без user_id: восстанавливаем владельца из payload, чтобы
+    # /forgetme мог удалить их по user_id.
+    legacy_rows = conn.execute(
+        "SELECT chat_id, message_id, payload FROM queued_requests "
+        "WHERE user_id IS NULL"
+    ).fetchall()
+    for row in legacy_rows:
+        try:
+            payload = json.loads(row[2] or "{}")
+            author = payload.get("author") if isinstance(payload, dict) else None
+            user_id = int((author or {}).get("id") or 0)
+        except (TypeError, ValueError, AttributeError):
+            user_id = 0
+        if user_id:
+            conn.execute(
+                "UPDATE queued_requests SET user_id = ? "
+                "WHERE chat_id = ? AND message_id = ?",
+                (user_id, row[0], row[1]),
+            )
+    # Текст завершённых/отменённых заданий не должен храниться до prune.
+    conn.execute(
+        "UPDATE queued_requests SET payload = '{}' "
+        "WHERE status IN ('done', 'failed', 'cancelled') AND payload != '{}'"
+    )
     conn.execute(
         "CREATE INDEX IF NOT EXISTS idx_queued_requests_status "
         "ON queued_requests(status, created_at)"
+    )
+    conn.execute(
+        "CREATE INDEX IF NOT EXISTS idx_queued_requests_user "
+        "ON queued_requests(user_id)"
     )
 
     # Таблица профилей пользователей и персональной памяти

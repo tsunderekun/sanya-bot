@@ -177,16 +177,19 @@ def cmd_run(args: argparse.Namespace) -> int:
     )
     metrics = summary.get("metrics") or report.get("metrics") or {}
     if metrics:
-        first_pass = metrics.get("first_pass_success")
-        first_pass_text = (
-            f"{first_pass * 100:.1f}%"
-            if isinstance(first_pass, (int, float)) and not isinstance(first_pass, bool)
-            else "—"
-        )
+        no_retry = metrics.get("no_retry_rate", metrics.get("first_pass_success"))
+        first_pass_quality = metrics.get("first_pass_quality")
+
+        def _pct(value: object) -> str:
+            if isinstance(value, (int, float)) and not isinstance(value, bool):
+                return f"{value * 100:.1f}%"
+            return "—"
+
         calls = metrics.get("llm_calls_per_request") or {}
         latency = metrics.get("latency_ms") or {}
         print(
-            f"metrics: first_pass={first_pass_text} "
+            f"metrics: no_retry={_pct(no_retry)} "
+            f"first_pass_quality={_pct(first_pass_quality)} "
             f"llm_calls_mean={calls.get('mean')} "
             f"repeat_4gram={metrics.get('repeat_4gram_rate')} "
             f"latency_p50={latency.get('p50')} latency_p95={latency.get('p95')}"

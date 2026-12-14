@@ -1,10 +1,11 @@
-"""Collect anonymized failed eval cases into a reusable failure corpus.
+"""Collect redacted failed eval cases into a reusable failure corpus.
 
 Reads one or more JSON reports produced by ``scripts.eval.cli run`` or
 ``scripts.finetune.eval_lfm3`` and emits one record per failed case with a
 normalized reason, a coarse category and a short, whitespace-normalized excerpt
 of the answer. Service details (dataset paths, stack traces, base URLs) are not
-copied into the corpus.
+copied into the corpus; usernames, links, phones and long IDs in the answer are
+masked with placeholders by default (``--no-redact`` disables that).
 
 Examples:
     python -m scripts.eval.collect_failures artifacts/eval/run.json
@@ -22,7 +23,17 @@ from collections import Counter
 from pathlib import Path
 from typing import Any, Sequence
 
-REASONS = ("error", "timeout", "empty", "forbidden", "missed_fact", "length")
+from scripts.finetune.export_telegram_sft import sanitize_pii
+
+REASONS = (
+    "error",
+    "timeout",
+    "overbudget",
+    "empty",
+    "forbidden",
+    "missed_fact",
+    "length",
+)
 EXCERPT_LIMIT = 200
 
 _KEYWORD_CATEGORIES = (
@@ -88,11 +99,15 @@ def category_for(case_id: Any) -> str:
     return "other"
 
 
-def answer_excerpt(text: Any, limit: int = EXCERPT_LIMIT) -> str:
-    """Normalize whitespace and truncate an answer to at most ``limit`` chars."""
+def answer_excerpt(
+    text: Any, limit: int = EXCERPT_LIMIT, *, redact: bool = True
+) -> str:
+    """Normalize whitespace, redact PII (unless disabled) and truncate."""
     if not isinstance(text, str):
         return ""
     normalized = " ".join(text.split())
+    if redact:
+        normalized, _hits = sanitize_pii(normalized)
     if len(normalized) <= limit:
         return normalized
     if limit <= 1:
@@ -105,7 +120,12 @@ def _nonempty_list(value: Any) -> bool:
 
 
 def is_failure(case: dict[str, Any]) -> bool:
-    """True when the case is a failed attempt rather than a passing/skipped run."""
+    """True when the case is a failed attempt rather than a passing/skipped run.
+
+    ``quality.passed`` is authoritative whenever it is present: an allowed
+    empty reply or an overbudget case that was deliberately accepted is not a
+    failure. Empty/overbudget without a bool verdict are still failures.
+    """
     status = case.get("status")
     quality = case.get("quality")
     quality = quality if isinstance(quality, dict) else {}
@@ -113,9 +133,7 @@ def is_failure(case: dict[str, Any]) -> bool:
     if status in ("error", "timeout"):
         return True
     if isinstance(passed, bool):
-        if passed:
-            return False
-        return True
+        return not passed
     if status in ("empty", "overbudget"):
         return True
     if (
@@ -136,6 +154,8 @@ def classify_reason(case: dict[str, Any]) -> str:
         return "error"
     if status == "timeout":
         return "timeout"
+    if status == "overbudget":
+        return "overbudget"
     if status == "empty":
         return "empty"
     if _nonempty_list(quality.get("forbid_hit")):
@@ -143,8 +163,6 @@ def classify_reason(case: dict[str, Any]) -> str:
     if _nonempty_list(quality.get("expect_failed")):
         return "missed_fact"
     if quality.get("length_ok") is False:
-        return "length"
-    if status == "overbudget":
         return "length"
     text = case.get("text")
     if status == "ok" and isinstance(text, str) and not text.strip():
@@ -185,6 +203,7 @@ def collect_records(
     *,
     model_filter: str | None = None,
     reason_filter: str | None = None,
+    redact: bool = True,
 ) -> list[dict[str, Any]]:
     """Extract normalized failure records from one parsed report."""
     manifest = report.get("manifest")
@@ -210,7 +229,10 @@ def collect_records(
                 "status": case.get("status"),
                 "category": category_for(case.get("id")),
                 "reason": reason,
-                "answer_excerpt": answer_excerpt(case.get("text")),
+                "answer_excerpt": answer_excerpt(
+                    case.get("text"), redact=redact
+                ),
+                "redacted": bool(redact),
             }
         )
     return records
@@ -288,7 +310,7 @@ def build_parser() -> argparse.ArgumentParser:
     parser = argparse.ArgumentParser(
         prog="python -m scripts.eval.collect_failures",
         description=(
-            "Build an anonymized corpus of failed eval cases from JSON run reports."
+            "Build a redacted corpus of failed eval cases from JSON run reports."
         ),
     )
     parser.add_argument("reports", nargs="+", type=Path, help="eval JSON report(s)")
@@ -312,6 +334,15 @@ def build_parser() -> argparse.ArgumentParser:
         help="maximum number of failure records to emit",
     )
     parser.add_argument("--out", type=Path, default=None, help="write to file")
+    parser.add_argument(
+        "--redact",
+        action=argparse.BooleanOptionalAction,
+        default=True,
+        help=(
+            "mask usernames, links, phones and long IDs in answer excerpts "
+            "(default: enabled; use --no-redact to disable)"
+        ),
+    )
     parser.add_argument(
         "--summary",
         action="store_true",
@@ -338,6 +369,7 @@ def main(argv: Sequence[str] | None = None) -> int:
                     report,
                     model_filter=args.model,
                     reason_filter=args.reason,
+                    redact=args.redact,
                 )
             )
     except ReportError as exc:

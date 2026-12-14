@@ -38,6 +38,7 @@ from .chat_directives import (
     _GPU_REVIEW_LIMIT,
     _KENT_NAMES,
     _OWN_HARDWARE_QUESTION,
+    _SANYA_WORK_QUESTION,
     _SELF_QUESTION,
     _TOPIC_DEFLECTION,
     TYPED_OUTPUT_DIRECTIVE,
@@ -594,7 +595,10 @@ async def _collect_notes(ctx: _ReplyContext) -> _CollectedNotes | None:
     if phrase:
         await send_answer(f"{phrase[0]} — {phrase[1]}", as_rofl=rofl)
         return None
-    dictionary_question = bool(DICTIONARY_REQUEST.search(query_text))
+    dictionary_question = (
+        mode in (Mode.CHAT, Mode.DETAIL)
+        and bool(DICTIONARY_REQUEST.search(query_text))
+    )
     cs_question = bool(re.search(r"(?i)\bкс\b|\bcs\b|контр\w*|катк\w*", query_text))
     if not force_gpu_query:
         notes, lore_question = await chat.dialogue_notes(
@@ -606,10 +610,7 @@ async def _collect_notes(ctx: _ReplyContext) -> _CollectedNotes | None:
             and mode not in (Mode.CODE, Mode.PROMPT),
             lore_level=style.lore,
         )
-    if re.search(
-        r"(?i)где\s+работаешь|кем\s+работаешь|в\s+офисе|твоя\s+работа",
-        query_text,
-    ):
+    if _SANYA_WORK_QUESTION.search(query_text):
         # Job is part of the persona, not a saved-lore lookup.
         lore_question = False
     if (
@@ -674,6 +675,7 @@ async def _collect_notes(ctx: _ReplyContext) -> _CollectedNotes | None:
     custom_words = []
     if (
         not dictionary_question
+        and mode not in (Mode.CODE, Mode.PROMPT)
         and not (lore_question and not notes)
         and (style.lore or lore_requested)
     ):
@@ -1417,10 +1419,37 @@ async def _generate_reply(
         and not typed_action_only(result)
         and missing_facts(result, pinned)
     ):
+        restored = None
         if good_pinned is not None and not missing_facts(good_pinned[0], pinned):
-            result = good_pinned[0]
+            # Restoring a pinned candidate must not bypass the tone/safe and
+            # validity guards that _finalize_reply just applied.
+            candidate = _finalize_reply(
+                good_pinned[0],
+                good_pinned[2],
+                mode=mode,
+                rofl=rofl,
+                safe=safe,
+                query_text=query_text,
+                style=style,
+                force_gpu_query=force_gpu_query,
+                valid_result=valid_result,
+                allow_empty=False,
+            )
+            if not missing_facts(candidate[0], pinned):
+                restored = (
+                    candidate[0],
+                    good_pinned[1],
+                    candidate[1],
+                    candidate[2],
+                    good_pinned[4],
+                )
+        if restored is not None:
+            result, emoji, sticker, suppress_auto_sticker, search_context = restored
         else:
             result = _pinned_fallback(pinned)
+            emoji = None
+            sticker = False
+            suppress_auto_sticker = True
     result = _neutralize_handle(result, ctx.sender_name)
     return _GeneratedReply(
         result=result,

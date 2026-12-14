@@ -1,3 +1,4 @@
+import json
 import logging
 import sqlite3
 from typing import List, Optional, Tuple
@@ -409,6 +410,31 @@ class UsersMixin:
                     "DELETE FROM messages WHERE user_id = ?", (user_id,)
                 )
                 deleted_messages = cur_msg.rowcount
+                # Удаляем задания очереди пользователя в той же транзакции,
+                # чтобы /clear и /forgetme не оставляли текст и restore() не
+                # восстановил запрос после рестарта.
+                conn.execute(
+                    "DELETE FROM queued_requests WHERE user_id = ?", (user_id,)
+                )
+                legacy_rows = conn.execute(
+                    "SELECT chat_id, message_id, payload FROM queued_requests "
+                    "WHERE user_id IS NULL"
+                ).fetchall()
+                for row in legacy_rows:
+                    try:
+                        payload = json.loads(row[2] or "{}")
+                        author = (
+                            payload.get("author") if isinstance(payload, dict) else None
+                        )
+                        owner_id = int((author or {}).get("id") or 0)
+                    except (TypeError, ValueError, AttributeError):
+                        owner_id = 0
+                    if owner_id == user_id:
+                        conn.execute(
+                            "DELETE FROM queued_requests "
+                            "WHERE chat_id = ? AND message_id = ?",
+                            (row[0], row[1]),
+                        )
                 conn.execute(
                     "DELETE FROM chat_all_consents WHERE user_id = ?", (user_id,)
                 )

@@ -406,6 +406,7 @@ class RunCaseTests(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(result["error"], None)
         self.assertEqual(result["quality"], PASSED)
         self.assertEqual(len(result["llm_calls"]), 1)
+        self.assertIsNone(result["queue_wait_ms"])
         self.assertIn("первый вопрос", str(llm.requests[0]["messages"]))
 
     async def test_assistant_turns_keep_assistant_role_in_history(self):
@@ -1176,7 +1177,10 @@ class MetricsTests(unittest.IsolatedAsyncioTestCase):
         fallback=False,
         command=None,
         queue_wait=None,
+        passed=None,
     ):
+        if passed is None:
+            passed = status == "ok"
         return {
             "id": "case",
             "seed": 42,
@@ -1185,7 +1189,7 @@ class MetricsTests(unittest.IsolatedAsyncioTestCase):
             "latency_ms": latency,
             "retries": max(0, calls - 1),
             "flaky": False,
-            "quality": {"passed": status == "ok"},
+            "quality": {"passed": passed},
             "llm_calls": [{} for _ in range(calls)],
             "error": None,
             "fallback": fallback,
@@ -1214,6 +1218,8 @@ class MetricsTests(unittest.IsolatedAsyncioTestCase):
         metrics = runner._summary(results)["metrics"]
 
         self.assertAlmostEqual(metrics["first_pass_success"], 2 / 3)
+        self.assertAlmostEqual(metrics["no_retry_rate"], 2 / 3)
+        self.assertAlmostEqual(metrics["first_pass_quality"], 2 / 3)
         self.assertEqual(
             metrics["llm_calls_per_request"],
             {"mean": 1.0, "median": 1.0, "total": 4},
@@ -1229,10 +1235,25 @@ class MetricsTests(unittest.IsolatedAsyncioTestCase):
         self.assertAlmostEqual(metrics["fallback_rate"], 0.25)
         self.assertAlmostEqual(metrics["empty_or_fallback_rate"], 0.5)
 
+    def test_first_pass_quality_separates_quality_from_no_retry(self):
+        results = [
+            self._result(calls=1, passed=True),
+            self._result(calls=1, passed=False),
+            self._result(calls=2, passed=True),
+        ]
+
+        metrics = runner._summary(results)["metrics"]
+
+        self.assertAlmostEqual(metrics["no_retry_rate"], 2 / 3)
+        self.assertAlmostEqual(metrics["first_pass_success"], 2 / 3)
+        self.assertAlmostEqual(metrics["first_pass_quality"], 1 / 3)
+
     def test_summary_metrics_handle_empty_and_old_results(self):
         metrics = runner._summary([])["metrics"]
 
         self.assertEqual(metrics["first_pass_success"], 0.0)
+        self.assertEqual(metrics["no_retry_rate"], 0.0)
+        self.assertEqual(metrics["first_pass_quality"], 0.0)
         self.assertIsNone(metrics["llm_calls_per_request"]["mean"])
         self.assertIsNone(metrics["repeat_4gram_rate"])
         self.assertEqual(metrics["latency_ms"], {"p50": None, "p95": None, "count": 0})
@@ -1284,6 +1305,23 @@ class MetricsTests(unittest.IsolatedAsyncioTestCase):
 
         self.assertEqual(report["metrics"], report["summary"]["metrics"])
         self.assertEqual(report["metrics"]["first_pass_success"], 1.0)
+        self.assertEqual(report["metrics"]["no_retry_rate"], 1.0)
+        self.assertEqual(report["metrics"]["first_pass_quality"], 1.0)
         self.assertEqual(report["metrics"]["llm_calls_per_request"]["mean"], 1.0)
         self.assertEqual(report["metrics"]["fallback_rate"], 0.0)
+        self.assertEqual(report["metrics"]["queue_wait_ms"]["count"], 0)
+        self.assertIsNone(report["metrics"]["queue_wait_ms"]["p50"])
         self.assertTrue(report["cases"][0]["fallback"] is False)
+
+    def test_markdown_report_shows_split_metrics_and_queue_note(self):
+        from scripts.eval.report import render_markdown
+
+        result = self._result(calls=1, passed=False)
+        summary = runner._summary([result])
+        markdown = render_markdown(
+            {"cases": [result], "summary": summary, "metrics": summary["metrics"]}
+        )
+
+        self.assertIn("| no_retry_rate | 100.0% |", markdown)
+        self.assertIn("| first_pass_quality | 0.0% |", markdown)
+        self.assertIn("(не измеряется)", markdown)

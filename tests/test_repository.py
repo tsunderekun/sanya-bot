@@ -76,3 +76,37 @@ class RepositoryReadErrorTests(unittest.TestCase):
             self.assertFalse(
                 repo.save_message(-100, 1, None, 42, "kent", "user", "привет")
             )
+
+    def test_save_message_is_idempotent_for_real_message_ids_but_not_zero_media(self):
+        conn, repo = _repo()
+        with closing(conn):
+            self.assertTrue(
+                repo.save_message(-100, 7, None, 42, "kent", "user", "вопрос")
+            )
+            self.assertTrue(
+                repo.save_message(-100, 7, None, 42, "kent", "user", "вопрос")
+            )
+            self.assertEqual(
+                conn.execute(
+                    "SELECT COUNT(*) FROM messages WHERE chat_id = -100 AND message_id = 7"
+                ).fetchone()[0],
+                1,
+            )
+            # Другой чат с тем же Telegram message_id — отдельная запись.
+            self.assertTrue(
+                repo.save_message(-200, 7, None, 42, "kent", "user", "вопрос 2")
+            )
+            # message_id=0 (медиа) не дедуплицируется: строки хранятся по id.
+            self.assertTrue(
+                repo.save_message(-100, 0, 7, 99, "bot", "assistant", "фото 1")
+            )
+            self.assertTrue(
+                repo.save_message(-100, 0, 7, 99, "bot", "assistant", "фото 2")
+            )
+            self.assertEqual(
+                conn.execute(
+                    "SELECT COUNT(*) FROM messages "
+                    "WHERE chat_id = -100 AND message_id = 0"
+                ).fetchone()[0],
+                2,
+            )

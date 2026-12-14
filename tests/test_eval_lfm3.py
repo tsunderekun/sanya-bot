@@ -249,6 +249,27 @@ class HttpTests(unittest.TestCase):
 
 
 class RunDatasetTests(unittest.TestCase):
+    def test_build_messages_preserves_assistant_roles(self):
+        case = make_case(
+            messages=(
+                "привет",
+                {"role": "assistant", "content": "здорово"},
+                "как дела?",
+            )
+        )
+
+        messages = eval_lfm3.build_messages(case, "система")
+
+        self.assertEqual(
+            messages,
+            (
+                {"role": "system", "content": "система"},
+                {"role": "user", "content": "привет"},
+                {"role": "assistant", "content": "здорово"},
+                {"role": "user", "content": "как дела?"},
+            ),
+        )
+
     def test_success_summary_and_manifest(self):
         seen: list[ChatRequest] = []
 
@@ -281,6 +302,42 @@ class RunDatasetTests(unittest.TestCase):
         self.assertEqual(seen[0].messages[0]["role"], "system")
         self.assertEqual(seen[0].messages[-1], {"role": "user", "content": "привет"})
         self.assertEqual(seen[0].options, {"temperature": 0.1})
+
+    def test_assistant_turns_are_sent_with_assistant_role(self):
+        seen: list[ChatRequest] = []
+
+        def fake_chat(request: ChatRequest) -> str:
+            seen.append(request)
+            return "ок"
+
+        run_dataset(
+            Path("cases_test.jsonl"),
+            [
+                make_case(
+                    messages=(
+                        "вопрос",
+                        {"role": "assistant", "content": "ответ бота"},
+                        "уточнение",
+                    )
+                )
+            ],
+            model="m",
+            seeds=(42,),
+            base_url="http://example",
+            system_prompt="sys",
+            system_prompt_source="test",
+            chat_fn=fake_chat,
+        )
+
+        self.assertEqual(
+            seen[0].messages,
+            (
+                {"role": "system", "content": "sys"},
+                {"role": "user", "content": "вопрос"},
+                {"role": "assistant", "content": "ответ бота"},
+                {"role": "user", "content": "уточнение"},
+            ),
+        )
 
     def test_failed_expectation_is_recorded(self):
         report = run_dataset(
