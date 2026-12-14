@@ -241,6 +241,25 @@ def initialize(conn):
         "ON processed_messages(processed_at)"
     )
 
+    # Принятые, но ещё не выполненные запросы. Содержимое задания лежит в
+    # payload (JSON), чтобы очередь пережила рестарт или краш процесса.
+    conn.execute("""
+        CREATE TABLE IF NOT EXISTS queued_requests (
+            chat_id INTEGER NOT NULL,
+            message_id INTEGER NOT NULL,
+            status TEXT NOT NULL DEFAULT 'queued',
+            payload TEXT NOT NULL DEFAULT '{}',
+            attempts INTEGER NOT NULL DEFAULT 0,
+            created_at TIMESTAMP NOT NULL DEFAULT CURRENT_TIMESTAMP,
+            updated_at TIMESTAMP NOT NULL DEFAULT CURRENT_TIMESTAMP,
+            PRIMARY KEY (chat_id, message_id)
+        )
+    """)
+    conn.execute(
+        "CREATE INDEX IF NOT EXISTS idx_queued_requests_status "
+        "ON queued_requests(status, created_at)"
+    )
+
     # Таблица профилей пользователей и персональной памяти
     conn.execute("""
         CREATE TABLE IF NOT EXISTS user_profiles (

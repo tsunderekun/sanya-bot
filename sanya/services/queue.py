@@ -1,9 +1,11 @@
 import asyncio
+import json
 import logging
 from collections.abc import Awaitable, Callable
 from dataclasses import dataclass
 from enum import Enum
 from time import monotonic
+from typing import TYPE_CHECKING
 
 from aiogram.types import Message
 
@@ -12,7 +14,216 @@ from ..intent import OS_COMMAND_REQUEST_PATTERN, PROMPT_INJECTION_PATTERN, Mode
 from ..repository import Repository
 from .search import SearchEvidence
 
+if TYPE_CHECKING:
+    from aiogram import Bot
+
 logger = logging.getLogger(__name__)
+
+# Задания старше этого возраста не переигрываются после рестарта.
+QUEUED_REQUEST_MAX_AGE_HOURS = 24
+# Сколько хранить завершённые задания (done/failed/cancelled).
+QUEUED_REQUESTS_KEEP_DAYS = 7
+# Сколько ждать места в очереди при восстановлении заданий после рестарта.
+RESTORE_QUEUE_WAIT_SECONDS = 30.0
+# Виды вложений, которые нельзя восстановить без живого апдейта Telegram.
+MEDIA_ATTACHMENTS = ("photo", "sticker", "voice")
+
+
+@dataclass(slots=True)
+class RestoredUser:
+    """Минимальная замена ``aiogram.types.User`` для восстановленного задания."""
+
+    id: int
+    username: str | None = None
+    first_name: str | None = None
+    is_bot: bool = False
+
+
+@dataclass(slots=True)
+class RestoredChat:
+    """Минимальная замена ``aiogram.types.Chat``."""
+
+    id: int
+    type: str = "private"
+    title: str = ""
+
+
+@dataclass(slots=True)
+class RestoredMessage:
+    """Замена ``aiogram.types.Message`` для задания, поднятого из БД.
+
+    Хранит только текст и метаданные: медиа после рестарта не переигрываются.
+    """
+
+    bot: "Bot"
+    chat: RestoredChat
+    message_id: int
+    from_user: RestoredUser | None = None
+    text: str | None = None
+    caption: str | None = None
+    photo: object | None = None
+    sticker: object | None = None
+    voice: object | None = None
+    sender_chat: object | None = None
+    reply_to_message: "RestoredMessage | None" = None
+
+    async def reply(self, text, **kwargs):
+        if "reply_to_message_id" not in kwargs:
+            kwargs["reply_to_message_id"] = self.message_id
+        return await self.bot.send_message(self.chat.id, text, **kwargs)
+
+    async def answer(self, text, **kwargs):
+        return await self.bot.send_message(self.chat.id, text, **kwargs)
+
+    async def react(self, reaction, **kwargs):
+        return await self.bot.set_message_reaction(
+            chat_id=self.chat.id,
+            message_id=self.message_id,
+            reaction=reaction,
+            **kwargs,
+        )
+
+
+def _user_payload(user) -> dict | None:
+    if user is None:
+        return None
+    return {
+        "id": int(getattr(user, "id", 0) or 0),
+        "username": getattr(user, "username", None),
+        "first_name": getattr(user, "first_name", None),
+    }
+
+
+def _media_attachment(message) -> str | None:
+    for name in MEDIA_ATTACHMENTS:
+        if getattr(message, name, None):
+            return name
+    return None
+
+
+def _message_payload(message) -> dict:
+    """Метаданные сообщения, достаточные для восстановления обработки."""
+    reply = getattr(message, "reply_to_message", None)
+    reply_payload = None
+    if reply is not None:
+        reply_payload = {
+            "message_id": int(getattr(reply, "message_id", 0) or 0),
+            "text": getattr(reply, "text", None),
+            "caption": getattr(reply, "caption", None),
+            "media": _media_attachment(reply),
+            "from": _user_payload(getattr(reply, "from_user", None)),
+        }
+    chat = getattr(message, "chat", None)
+    return {
+        "message_id": int(getattr(message, "message_id", 0) or 0),
+        "chat": {
+            "id": int(getattr(chat, "id", 0) or 0),
+            "type": str(getattr(chat, "type", "") or "private"),
+            "title": getattr(chat, "title", "") or "",
+        },
+        "author": _user_payload(getattr(message, "from_user", None)),
+        "text": getattr(message, "text", None),
+        "caption": getattr(message, "caption", None),
+        "media": _media_attachment(message),
+        "reply_to": reply_payload,
+        "kwargs": {},
+    }
+
+
+def _request_payload(request: "Request") -> dict | None:
+    """JSON-совместимый payload задания; None если восстановить нечего."""
+    payload = _message_payload(request.message)
+    if not payload["chat"]["id"] or not payload["message_id"]:
+        return None
+    if payload["author"] is None:
+        return None
+    generation = request.force_generation
+    options = {
+        "force_search_query": request.force_search_query,
+        "force_image_query": request.force_image_query,
+        "force_booru_query": request.force_booru_query,
+        "is_proactive": request.is_proactive,
+        "force_gpu_query": request.force_gpu_query,
+        "booru_confirmed": request.booru_confirmed,
+        "slop": request.slop,
+        "force_generation": (
+            [generation[0].value, generation[1]] if generation else None
+        ),
+        "prompt_idea": request.prompt_idea,
+        "custom_trigger": request.custom_trigger,
+    }
+    payload["kwargs"] = {key: value for key, value in options.items() if value}
+    return payload
+
+
+def _restored_user(data) -> RestoredUser | None:
+    if not isinstance(data, dict):
+        return None
+    return RestoredUser(
+        id=int(data.get("id") or 0),
+        username=data.get("username"),
+        first_name=data.get("first_name"),
+    )
+
+
+def _restored_mode_pair(value) -> tuple[Mode, str] | None:
+    if not isinstance(value, (list, tuple)) or len(value) != 2:
+        return None
+    try:
+        mode = Mode(value[0])
+    except (TypeError, ValueError):
+        return None
+    return mode, str(value[1])
+
+
+def _restored_message(payload: dict, bot: "Bot") -> RestoredMessage | None:
+    chat = payload.get("chat")
+    author = _restored_user(payload.get("author"))
+    if not isinstance(chat, dict) or author is None:
+        return None
+    chat_id = int(chat.get("id") or 0)
+    message_id = int(payload.get("message_id") or 0)
+    if not chat_id or not message_id:
+        return None
+    message = RestoredMessage(
+        bot=bot,
+        chat=RestoredChat(
+            id=chat_id,
+            type=str(chat.get("type") or "private"),
+            title=chat.get("title") or "",
+        ),
+        message_id=message_id,
+        from_user=author,
+        text=payload.get("text"),
+        caption=payload.get("caption"),
+    )
+    reply = payload.get("reply_to")
+    if isinstance(reply, dict):
+        message.reply_to_message = RestoredMessage(
+            bot=bot,
+            chat=message.chat,
+            message_id=int(reply.get("message_id") or 0),
+            from_user=_restored_user(reply.get("from")),
+            text=reply.get("text"),
+            caption=reply.get("caption"),
+        )
+    return message
+
+
+def _payload_has_media(payload: dict) -> bool:
+    reply = payload.get("reply_to")
+    return bool(payload.get("media")) or bool(
+        isinstance(reply, dict) and reply.get("media")
+    )
+
+
+def _identifiers(message) -> tuple[int, int] | None:
+    """``(chat_id, message_id)`` сообщения, если их можно сохранить в БД."""
+    chat_id = getattr(getattr(message, "chat", None), "id", None)
+    message_id = getattr(message, "message_id", None)
+    if chat_id is None or not message_id:
+        return None
+    return int(chat_id), int(message_id)
 
 
 class EnqueueResult(Enum):
@@ -79,6 +290,7 @@ class RequestQueue:
         self._last_request: dict[int, float] = {}
         self._chat_generation: dict[int, int] = {}
         self._user_generation: dict[int, int] = {}
+        self._persist_tasks: set[asyncio.Task] = set()
         self.last_proactive: dict[int, float] = {}
         self.proactive_history: dict[int, list[float]] = {}
 
@@ -151,11 +363,218 @@ class RequestQueue:
             user_generation=self.user_generation(uid),
             **kwargs,
         )
-        self._queue.put_nowait(request)
+        # Сначала фиксируем задание в БД: принятый запрос не должен потеряться,
+        # даже если процесс умрёт сразу после ответа enqueue.
+        await self._persist_accepted(request)
+        try:
+            self._queue.put_nowait(request)
+        except asyncio.QueueFull:
+            self._cancel_prefetch(request)
+            ids = _identifiers(message)
+            if ids is not None:
+                await self._cancel_persisted([ids])
+            return EnqueueResult.FULL
         self._remember_queued(message, now)
         if limited:
             self._last_request[uid] = now
         return EnqueueResult.ACCEPTED
+
+    # --- Персистентность очереди ------------------------------------------
+
+    def _spawn(self, coro) -> None:
+        """Фоновая запись статуса: вызывающий код (drop) остаётся синхронным."""
+        try:
+            asyncio.get_running_loop()
+        except RuntimeError:  # нет цикла — писать некуда
+            coro.close()
+            return
+        task = asyncio.create_task(coro)
+        self._persist_tasks.add(task)
+        task.add_done_callback(self._persist_tasks.discard)
+
+    async def flush_persist(self) -> None:
+        """Дождаться фоновых записей статусов (нужно тестам и shutdown)."""
+        while self._persist_tasks:
+            await asyncio.gather(*tuple(self._persist_tasks), return_exceptions=True)
+
+    async def _db_update(self, method, *args) -> None:
+        if self._db is None:
+            return
+        try:
+            await self._db.run(method, *args)
+        except Exception:
+            logger.exception("Не удалось обновить очередь в SQLite")
+
+    async def _persist_accepted(self, request: Request) -> None:
+        """Сохраняет принятое задание, чтобы оно пережило рестарт."""
+        if self._db is None:
+            return
+        try:
+            payload = _request_payload(request)
+            if payload is None:
+                return
+            ids = _identifiers(request.message)
+            if ids is None:
+                return
+            await self._db_update(
+                Repository.save_queued_request,
+                ids[0],
+                ids[1],
+                json.dumps(payload, ensure_ascii=False),
+            )
+        except Exception:
+            logger.exception("Не удалось сохранить задание в SQLite")
+
+    async def _finish_persisted(self, item: Request, outcome: str) -> None:
+        """done/failed/cancelled по итогам обработки задания."""
+        status = {"ok": "done", "error": "failed", "stale": "cancelled"}.get(outcome)
+        # Отмена (shutdown/краш) оставляет 'processing': задание переиграется
+        # при следующем старте.
+        if status is None or self._db is None:
+            return
+        ids = _identifiers(item.message)
+        if ids is None:
+            return
+        await self._db_update(Repository.finish_queued_request, *ids, status)
+
+    async def _mark_processing(self, item: Request) -> None:
+        if self._db is None:
+            return
+        ids = _identifiers(item.message)
+        if ids is None:
+            return
+        await self._db_update(Repository.begin_queued_request, *ids)
+
+    async def _cancel_persisted(self, keys: list[tuple[int, int]]) -> None:
+        for chat_id, message_id in keys:
+            await self._db_update(
+                Repository.finish_queued_request, chat_id, message_id, "cancelled"
+            )
+
+    async def restore(self, bot: "Bot") -> int:
+        """Возвращает в очередь задания, принятые до рестарта/краша."""
+        if self._db is None:
+            return 0
+        try:
+            rows = await self._db.run(
+                Repository.pending_queued_requests, QUEUED_REQUEST_MAX_AGE_HOURS
+            )
+        except Exception:
+            logger.exception("Не удалось прочитать очередь из SQLite")
+            return 0
+        restored = 0
+        for row in rows:
+            try:
+                if await self._restore_row(row, bot):
+                    restored += 1
+            except Exception:
+                logger.exception(
+                    "Не удалось восстановить задание chat_id=%s message_id=%s",
+                    row["chat_id"],
+                    row["message_id"],
+                )
+        if restored:
+            logger.info("request_queue restored=%s", restored)
+        return restored
+
+    async def _restore_row(self, row, bot: "Bot") -> bool:
+        chat_id = int(row["chat_id"])
+        message_id = int(row["message_id"])
+        if row["expired"]:
+            logger.warning(
+                "request_queue restore=expired chat_id=%s message_id=%s",
+                chat_id,
+                message_id,
+            )
+            await self._db_update(
+                Repository.finish_queued_request, chat_id, message_id, "cancelled"
+            )
+            return False
+        try:
+            payload = json.loads(row["payload"] or "{}")
+        except (TypeError, ValueError):
+            payload = None
+        if not isinstance(payload, dict):
+            logger.warning(
+                "request_queue restore=corrupt chat_id=%s message_id=%s",
+                chat_id,
+                message_id,
+            )
+            await self._db_update(
+                Repository.finish_queued_request, chat_id, message_id, "cancelled"
+            )
+            return False
+        if _payload_has_media(payload):
+            # Медиа требует живого апдейта Telegram; такой запрос не переигрываем.
+            logger.info(
+                "request_queue restore=media_skipped chat_id=%s message_id=%s",
+                chat_id,
+                message_id,
+            )
+            await self._db_update(
+                Repository.finish_queued_request, chat_id, message_id, "cancelled"
+            )
+            return False
+        message = _restored_message(payload, bot)
+        if message is None:
+            logger.warning(
+                "request_queue restore=broken chat_id=%s message_id=%s",
+                chat_id,
+                message_id,
+            )
+            await self._db_update(
+                Repository.finish_queued_request, chat_id, message_id, "cancelled"
+            )
+            return False
+        options = payload.get("kwargs")
+        options = options if isinstance(options, dict) else {}
+        request = Request(
+            message=message,
+            enqueued_at=monotonic(),
+            force_search_query=options.get("force_search_query"),
+            force_image_query=options.get("force_image_query"),
+            force_booru_query=options.get("force_booru_query"),
+            is_proactive=bool(options.get("is_proactive")),
+            force_gpu_query=options.get("force_gpu_query"),
+            booru_confirmed=bool(options.get("booru_confirmed")),
+            slop=bool(options.get("slop")),
+            force_generation=_restored_mode_pair(options.get("force_generation")),
+            prompt_idea=bool(options.get("prompt_idea")),
+            custom_trigger=bool(options.get("custom_trigger")),
+            chat_generation=self.chat_generation(chat_id),
+            user_generation=self.user_generation(message.from_user.id),
+        )
+        if not await self._enqueue_restored(request):
+            logger.warning(
+                "request_queue restore=full chat_id=%s message_id=%s",
+                chat_id,
+                message_id,
+            )
+            # Строка остаётся активной и будет восстановлена при следующем старте.
+            return False
+        self._remember_queued(message, request.enqueued_at)
+        await self._db_update(
+            Repository.set_queued_request_status, chat_id, message_id, "queued"
+        )
+        # Пока восстановленное задание ждёт воркера, повторная доставка
+        # апдейта Telegram не должна поставить его в очередь второй раз.
+        await self._db_update(
+            Repository.mark_message_processed, chat_id, message_id
+        )
+        return True
+
+    async def _enqueue_restored(self, request: Request) -> bool:
+        """Ждёт место у работающего воркера: после краха заданий может быть больше."""
+        if not self._queue.full():
+            self._queue.put_nowait(request)
+            return True
+        try:
+            await asyncio.wait_for(
+                self._queue.put(request), timeout=RESTORE_QUEUE_WAIT_SECONDS
+            )
+        except (asyncio.TimeoutError, asyncio.QueueFull):
+            return False
+        return True
 
     def _prune_last_requests(self, now: float) -> None:
         """Forget cooldown timestamps well past the cooldown window."""
@@ -220,6 +639,7 @@ class RequestQueue:
         """Remove queued items matching ``predicate``; returns how many."""
         kept: list[Request] = []
         dropped = 0
+        cancelled: list[tuple[int, int]] = []
         while True:
             try:
                 item = self._queue.get_nowait()
@@ -229,10 +649,15 @@ class RequestQueue:
             if predicate(item):
                 dropped += 1
                 self._cancel_prefetch(item)
+                ids = _identifiers(item.message)
+                if ids is not None and self._db is not None:
+                    cancelled.append(ids)
             else:
                 kept.append(item)
         for item in kept:
             self._queue.put_nowait(item)
+        if cancelled:
+            self._spawn(self._cancel_persisted(cancelled))
         return dropped
 
     @staticmethod
@@ -282,6 +707,7 @@ class RequestQueue:
                 if self.is_stale(item):
                     outcome = "stale"
                 else:
+                    await self._mark_processing(item)
                     await process(
                         message=item.message,
                         force_search_query=item.force_search_query,
@@ -319,7 +745,6 @@ class RequestQueue:
             finally:
                 if item.prefetched_search is not None and not item.prefetched_search.done():
                     item.prefetched_search.cancel()
-                self._queue.task_done()
                 if self._db is not None:
                     try:
                         if outcome == "ok":
@@ -336,6 +761,9 @@ class RequestQueue:
                             )
                     except Exception:
                         logger.exception("Не удалось обновить отметку обработанного сообщения")
+                    await self._finish_persisted(item, outcome)
+                # task_done последним: drain() ждёт и записи статуса в SQLite.
+                self._queue.task_done()
                 logger.info(
                     "request_queue kind=%s outcome=%s wait_ms=%.1f processing_ms=%.1f",
                     item.kind,

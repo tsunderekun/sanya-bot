@@ -4,12 +4,17 @@ from unittest.mock import AsyncMock, patch
 
 from aiogram.enums import ChatType
 
+from sanya.addressing import resolve_addressing
 from sanya.handlers.chat import handle_message
 from sanya.intent import is_bot_name_call, strip_leading_bot_call
 from sanya.repository import Repository
 from sanya.services.chat import process_chat_message
 from sanya.services.queue import EnqueueResult
 from sanya.services.stickers import addressed_reaction
+
+
+class _PipelineStop(Exception):
+    """Обрывает process_chat_message сразу после разбора обращения."""
 
 
 class ChatAddressingTests(unittest.IsolatedAsyncioTestCase):
@@ -160,6 +165,96 @@ class ChatAddressingTests(unittest.IsolatedAsyncioTestCase):
             addressed_reaction("Тупая шутка дня: лифт уехал, если понимаешь, о чём я"),
             "🌚",
         )
+
+    async def test_bot_identity_is_fetched_at_most_once_per_message(self):
+        llm = SimpleNamespace(generate=AsyncMock())
+        with patch("sanya.handlers.chat.try_react_whale", new_callable=AsyncMock):
+            self.message.text = "Саня, глянь цены"
+            await handle_message(self.message, self.bot, self.db, self.requests)
+        self.bot.get_me.assert_awaited_once()
+        bot_user = self.bot.get_me.return_value
+
+        # Личность уже известна: повторной обработке getMe не нужен.
+        self.bot.get_me.reset_mock()
+        self.message.text = "@ponyeb228, глянь цены на Авито"
+        await process_chat_message(
+            self.message,
+            self.bot,
+            db=self.db,
+            llm=llm,
+            is_proactive=True,
+            bot_user=bot_user,
+        )
+        self.bot.get_me.assert_not_awaited()
+
+        # Без переданной личности getMe подтягивается лениво, ровно один раз.
+        await process_chat_message(
+            self.message, self.bot, db=self.db, llm=llm, is_proactive=True
+        )
+        self.bot.get_me.assert_awaited_once()
+
+    async def test_handlers_and_services_resolve_the_same_addressing(self):
+        llm = SimpleNamespace(generate=AsyncMock())
+        bot_user = self.bot.get_me.return_value
+
+        async def stop_pipeline(*_args, **_kwargs):
+            raise _PipelineStop
+
+        cases = (
+            (ChatType.PRIVATE, "привет", None),
+            (ChatType.GROUP, "Саня, глянь цены", None),
+            (
+                ChatType.GROUP,
+                "Саня, глянь цены",
+                SimpleNamespace(
+                    photo=None, message_id=7, from_user=SimpleNamespace(id=99)
+                ),
+            ),
+            (ChatType.GROUP, "просто болтаем про погоду", None),
+        )
+        for chat_type, text, reply in cases:
+            with self.subTest(chat_type=chat_type, reply=reply is not None):
+                captured = {}
+
+                def spy(name):
+                    async def wrapper(message, **kwargs):
+                        result = await resolve_addressing(message, **kwargs)
+                        captured[name] = result
+                        return result
+
+                    return wrapper
+
+                self.message.chat.type = chat_type
+                self.message.text = text
+                self.message.reply_to_message = reply
+                with (
+                    patch("sanya.handlers.chat.resolve_addressing", spy("handlers")),
+                    patch("sanya.services.chat.resolve_addressing", spy("services")),
+                    patch("sanya.handlers.chat.try_react_whale", new_callable=AsyncMock),
+                    patch("sanya.handlers.chat.random.random", return_value=0),
+                    patch("sanya.services.chat.safe_mode", stop_pipeline),
+                ):
+                    await handle_message(self.message, self.bot, self.db, self.requests)
+                    try:
+                        await process_chat_message(
+                            self.message, self.bot, db=self.db, llm=llm
+                        )
+                    except _PipelineStop:
+                        pass
+                self.assertEqual(captured["handlers"], captured["services"])
+                self.assertIs(captured["handlers"].bot_user, bot_user)
+
+    async def test_addressing_skips_empty_message_without_get_me(self):
+        self.message.text = "   "
+        self.assertIsNone(await resolve_addressing(self.message, bot=self.bot))
+        self.bot.get_me.assert_not_awaited()
+
+        self.message.sticker = SimpleNamespace(emoji="🐳", set_name="whales")
+        addressing = await resolve_addressing(self.message, bot=self.bot)
+        self.assertEqual(addressing.raw_text, "[Стикер 🐳 (набор: whales)]")
+        self.assertTrue(addressing.has_sticker)
+        self.assertTrue(addressing.has_media)
+        self.bot.get_me.assert_awaited_once()
 
     def test_strip_address_without_removing_names_from_the_question(self):
         self.assertEqual(

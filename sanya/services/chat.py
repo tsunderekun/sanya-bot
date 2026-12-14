@@ -13,6 +13,7 @@ from aiogram import Bot, types
 from aiogram.enums import ChatType
 from aiogram.types import BufferedInputFile
 
+from ..addressing import resolve_addressing
 from ..config import (
     CHAT_STICKER_CHANCE,
     ENABLE_WEB_SEARCH,
@@ -35,8 +36,6 @@ from ..intent import (
     SEARCH_TRIGGER_PATTERN,
     UNCERTAINTY_PATTERN,
     classify_intent,
-    is_bot_mention,
-    is_bot_name_call,
     is_targeted_insult,
     may_search,
     strip_leading_bot_call,
@@ -277,6 +276,7 @@ async def process_chat_message(
     db: Database,
     llm: Ollama,
     voice: PiperVoiceReplies | None = None,
+    bot_user: types.User | None = None,
 ):
     def active() -> bool:
         return is_active is None or bool(is_active())
@@ -300,33 +300,23 @@ async def process_chat_message(
             return
         await _process_prompt_idea(message, bot, llm, db=db)
         return
-    has_photo = bool(message.photo)
-    has_reply_photo = bool(message.reply_to_message and message.reply_to_message.photo)
-    has_sticker = bool(message.sticker)
-    has_reply_sticker = bool(
-        message.reply_to_message and message.reply_to_message.sticker
-    )
-
-    address_text = message.text or message.caption or ""
-    raw_text = address_text
-    if has_sticker:
-        stk_emoji = message.sticker.emoji or "❓"
-        stk_pack = message.sticker.set_name or "custom"
-        raw_text = f"[Стикер {stk_emoji} (набор: {stk_pack})]"
-
-    if not raw_text.strip() and not (has_photo or has_reply_photo or has_sticker):
+    addressing = await resolve_addressing(message, bot=bot, bot_user=bot_user)
+    if addressing is None:
         return
+    if custom_trigger:
+        addressing = addressing.with_custom_trigger()
 
-    bot_user = await bot.get_me()
-    is_private = message.chat.type == ChatType.PRIVATE
-    is_reply_to_bot = bool(
-        message.reply_to_message
-        and message.reply_to_message.from_user
-        and message.reply_to_message.from_user.id == bot_user.id
-    )
-
-    is_mentioned = is_bot_mention(address_text, bot_user.username)
-    is_called_by_name = is_bot_name_call(address_text) or custom_trigger
+    has_photo = addressing.has_photo
+    has_reply_photo = addressing.has_reply_photo
+    has_sticker = addressing.has_sticker
+    has_reply_sticker = addressing.has_reply_sticker
+    address_text = addressing.text
+    raw_text = addressing.raw_text
+    bot_user = addressing.bot_user
+    is_private = addressing.is_private
+    is_reply_to_bot = addressing.is_reply_to_bot
+    is_mentioned = addressing.is_mentioned
+    is_called_by_name = addressing.is_called_by_name
 
     sender_name = (
         getattr(message.from_user, "first_name", None)
@@ -345,10 +335,7 @@ async def process_chat_message(
 
     # В группах реагируем если обратились к боту или сработал проактивный ответ
     should_respond = (
-        is_private
-        or is_reply_to_bot
-        or is_mentioned
-        or is_called_by_name
+        addressing.addressed
         or (is_proactive and not suppress_background_reply(address_text))
         or force_search_query
         or force_image_query
@@ -397,9 +384,12 @@ async def process_chat_message(
                 reply_quote_prefix = f'(в ответ на {rep_user}: "{rep_snippet}") '
 
     clean_text = raw_text
-    if bot_user.username:
+    if addressing.bot_username:
         clean_text = re.sub(
-            rf"(?<!\w)@{re.escape(bot_user.username)}\b", "", clean_text, flags=re.I
+            rf"(?<!\w)@{re.escape(addressing.bot_username)}\b",
+            "",
+            clean_text,
+            flags=re.I,
         )
     clean_text = clean_text.strip()
     if force_generation:

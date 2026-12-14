@@ -109,7 +109,7 @@ journalctl --user -u sanya-bot.service -f
 ```bash
 python -m pip install -r requirements-dev.txt
 python -m pytest -q
-python -m ruff check sanya tests update_kents_db.py --select F,I
+python -m ruff check install.py sanya tests scripts update_kents_db.py
 ```
 
 Для тестов нужен Python 3.11 или новее. Запуск из корня собирает только `tests/`, не затрагивая локальные экспериментальные скрипты. GitHub Actions прогоняет тесты и Ruff на Python 3.11 и 3.14.
@@ -159,4 +159,4 @@ python scripts/daily_digest.py --db sanya_memory.db --journal /tmp/sanya7.log --
 
 ## Лицензия
 
-Заявленная лицензия проекта — [MIT](https://opensource.org/license/mit). Отдельного файла `LICENSE` с текстом лицензии и уведомлением об авторских правах в репозитории пока нет.
+Проект распространяется по лицензии [MIT](LICENSE). Текст лицензии и уведомление об авторских правах — в файле [`LICENSE`](LICENSE).

@@ -5,12 +5,11 @@ import time
 from aiogram import Bot, Router, types
 from aiogram.enums import ChatType
 
+from ..addressing import resolve_addressing
 from ..config import MAX_PROACTIVE_PER_HOUR, ORIGINAL_SANYA_ID
 from ..database import Database
 from ..intent import (
     SANYA_FAVORITE_TOPICS_PATTERN,
-    is_bot_mention,
-    is_bot_name_call,
     suppress_background_reply,
 )
 from ..observations import message_self_facts
@@ -41,21 +40,13 @@ async def handle_message(
     ):
         await db.run(Repository.update_chat_title, message.chat.id, message.chat.title)
 
-    has_photo = bool(message.photo)
-    has_reply_photo = bool(message.reply_to_message and message.reply_to_message.photo)
-    has_sticker = bool(message.sticker)
-    address_text = message.text or message.caption or ""
-    raw_text = address_text
-
-    if has_sticker:
-        stk_emoji = message.sticker.emoji or "❓"
-        stk_pack = message.sticker.set_name or "custom"
-        raw_text = f"[Стикер {stk_emoji} (набор: {stk_pack})]"
-
-    if not raw_text.strip() and not (has_photo or has_reply_photo or has_sticker):
+    addressing = await resolve_addressing(message, bot=bot)
+    if addressing is None:
         return
+    bot_user = addressing.bot_user
+    address_text = addressing.text
+    raw_text = addressing.raw_text
 
-    bot_user = await bot.get_me()
     if is_trigger_panel_reply(message, bot_user):
         await save_trigger_panel_reply(message, db)
         return
@@ -65,36 +56,22 @@ async def handle_message(
     if is_dictionary_reply(message, bot_user):
         await dictionary_reply(message, db)
         return
-    is_private = message.chat.type == ChatType.PRIVATE
-    is_reply_to_bot = bool(
-        message.reply_to_message
-        and message.reply_to_message.from_user
-        and message.reply_to_message.from_user.id == bot_user.id
-    )
-
-    is_mentioned = is_bot_mention(address_text, bot_user.username)
-    is_called_by_name = is_bot_name_call(address_text)
+    is_private = addressing.is_private
 
     is_from_original_sanya = bool(
         message.from_user and message.from_user.id == ORIGINAL_SANYA_ID
     )
 
     is_custom_trigger = (
-        message.chat.type in (ChatType.GROUP, ChatType.SUPERGROUP)
-        and not (is_reply_to_bot or is_mentioned or is_called_by_name)
+        addressing.is_group
+        and not addressing.addressed
         and bool(address_text.strip())
         and await db.run(
             Repository.matches_chat_trigger_phrase, message.chat.id, address_text
         )
         is True
     )
-    should_respond = (
-        is_private
-        or is_reply_to_bot
-        or is_mentioned
-        or is_called_by_name
-        or is_custom_trigger
-    )
+    should_respond = addressing.addressed or is_custom_trigger
     self_facts = (
         message_self_facts(message, address_text)
         if message.chat.type in (ChatType.GROUP, ChatType.SUPERGROUP)
@@ -121,7 +98,7 @@ async def handle_message(
         horse_sent = await maybe_send_horse(message, address_text)
     reaction = None
     if not safe and not background_blocked and not self_facts and not horse_sent:
-        if is_private or is_reply_to_bot or is_mentioned or is_called_by_name:
+        if addressing.addressed:
             reaction = addressed_reaction(address_text)
         if reaction is None:
             await try_react_whale(message)

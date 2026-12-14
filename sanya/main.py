@@ -50,7 +50,11 @@ from .llm import Ollama
 from .repository import Repository
 from .services.chat import process_chat_message
 from .services.image_generation import FluxClient, ImageGeneration
-from .services.queue import RequestQueue
+from .services.queue import (
+    QUEUED_REQUEST_MAX_AGE_HOURS,
+    QUEUED_REQUESTS_KEEP_DAYS,
+    RequestQueue,
+)
 from .services.search import lookup_search_evidence
 from .services.stickers import sync_sticker_packs
 from .services.voice import PiperVoiceReplies
@@ -90,6 +94,18 @@ async def _db_maintenance(db: Database) -> None:
             )
             if removed:
                 logging.info("Обслуживание SQLite: снято %s старых отметок", removed)
+            # Зависшие активные задания старше суток дальше не переигрываем.
+            await db.run(
+                Repository.cancel_expired_queued_requests,
+                QUEUED_REQUEST_MAX_AGE_HOURS,
+            )
+            pruned = await db.run(
+                Repository.prune_queued_requests, QUEUED_REQUESTS_KEEP_DAYS
+            )
+            if pruned:
+                logging.info(
+                    "Обслуживание SQLite: удалено %s старых заданий очереди", pruned
+                )
         except Exception:
             logging.exception("Обслуживание SQLite не удалось")
 
@@ -135,6 +151,10 @@ async def main():
         )
         # Pending marks belong to queue items lost with the previous process.
         await db.run(Repository.clear_pending_processed_messages)
+        try:
+            await db.run(Repository.prune_queued_requests, QUEUED_REQUESTS_KEEP_DAYS)
+        except Exception:
+            logging.exception("Не удалось почистить старые задания очереди")
         llm = Ollama(client)
         try:
             override = MODEL_OVERRIDE_PATH.read_text(encoding="utf-8").strip()
@@ -161,6 +181,11 @@ async def main():
         voice = PiperVoiceReplies(Path(PIPER_MODEL_PATH)) if PIPER_MODEL_PATH else None
         process = partial(process_chat_message, bot=bot, db=db, llm=llm, voice=voice)
         worker = asyncio.create_task(requests.work(process))
+        # Восстановленные задания должны встать в очередь до приёма новых.
+        try:
+            await requests.restore(bot)
+        except Exception:
+            logging.exception("Не удалось восстановить очередь запросов")
         sync = asyncio.create_task(sync_sticker_packs(bot, db))
         maintenance = asyncio.create_task(_db_maintenance(db))
         try:
@@ -176,6 +201,7 @@ async def main():
             )
         finally:
             await requests.drain(timeout=SHUTDOWN_DRAIN_TIMEOUT_SECONDS)
+            await requests.flush_persist()
             worker.cancel()
             sync.cancel()
             maintenance.cancel()

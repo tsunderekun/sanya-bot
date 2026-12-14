@@ -5,14 +5,13 @@
 Автоматическая настройка окружения, зависимостей, Ollama-моделей и конфигурации.
 """
 
+import json
 import os
-import sys
 import platform
 import subprocess
-import shutil
-import json
-import urllib.request
+import sys
 import urllib.error
+import urllib.request
 from pathlib import Path
 
 ROOT_DIR = Path(__file__).resolve().parent
@@ -44,7 +43,7 @@ def check_python_version():
     v = sys.version_info
     print(f"      Обнаружен Python {v.major}.{v.minor}.{v.micro} ({platform.system()})")
     if v < (3, 11):
-        print(f"\n[!] Ошибка: Требуется Python версии 3.11 или выше!")
+        print("\n[!] Ошибка: Требуется Python версии 3.11 или выше!")
         print(f"    Текущая версия: {v.major}.{v.minor}. Пожалуйста, обновите Python.")
         sys.exit(1)
     print("      [OK] Версия Python подходит.\n")
@@ -192,7 +191,7 @@ PARAMETER num_ctx 8192
     with open(modelfile_path, "w", encoding="utf-8") as f:
         f.write(content)
 
-    print(f"      Сборка модели 'sanya' через Ollama...")
+    print("      Сборка модели 'sanya' через Ollama...")
     res = subprocess.run(["ollama", "create", "sanya", "-f", str(modelfile_path)])
     if res.returncode == 0:
         print("      [OK] Модель 'sanya' успешно создана в Ollama!")
@@ -203,9 +202,7 @@ PARAMETER num_ctx 8192
 def configure_env():
     print("[5/6] Настройка конфигурации (.env)...")
     env_file = ROOT_DIR / ".env"
-    env_example = ROOT_DIR / ".env.example"
 
-    config = {}
     if env_file.exists():
         print(f"      Обнаружен существующий {env_file}.")
         reconf = input("      Перенастроить заново? [y/N]: ").strip().lower()
@@ -316,7 +313,6 @@ pause
     # Генерация systemd service на Linux
     if platform.system() == "Linux":
         service_file = ROOT_DIR / "sanya-bot.service"
-        current_user = os.environ.get("USER", "root")
         with open(service_file, "w", encoding="utf-8") as f:
             f.write(f"""[Unit]
 Description=Sanya Ponyeb Telegram Bot

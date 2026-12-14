@@ -21,8 +21,8 @@ from sanya.reply_style import ChatReplySettings, ReplyStyle
 from sanya.repository import Repository
 from sanya.schema import initialize
 from sanya.services.chat import (
-    _DirectiveContext,
     _build_directives,
+    _DirectiveContext,
     process_chat_message,
 )
 from sanya.services.dialogue_notes import _collect
