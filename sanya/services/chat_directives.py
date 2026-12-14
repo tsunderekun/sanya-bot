@@ -191,6 +191,11 @@ def _build_directives(ctx: _DirectiveContext) -> tuple[str, bool, bool]:
 
     directives = []
     personal = mode not in (Mode.CODE, Mode.PROMPT)
+    if mode is Mode.CHAT:
+        directives.append(
+            "Имя собеседника бери только из его заметок или ника; не выдумывай "
+            "имя и не подставляй своё."
+        )
     if chat_id < 0:
         if personal:
             directives.append(GROUP_CHAT_GUIDANCE)

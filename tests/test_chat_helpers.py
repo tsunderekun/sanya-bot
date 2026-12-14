@@ -159,6 +159,29 @@ class HandleNeutralizationTests(unittest.TestCase):
     def test_normal_name_is_kept(self):
         self.assertEqual(_neutralize_handle("Колян опять молчит", "Колян"), "Колян опять молчит")
 
+    def test_wrong_self_name_in_greeting_is_stripped(self):
+        self.assertEqual(
+            _neutralize_handle("Привет саша\nСам по старому графику", "kunetska."),
+            "Привет\nСам по старому графику",
+        )
+        self.assertEqual(
+            _neutralize_handle("Привет, Саша, как дела?", "kunetska."),
+            "Привет, как дела?",
+        )
+
+    def test_leading_and_comma_vocatives_are_stripped(self):
+        self.assertEqual(_neutralize_handle("Саша, привет", "Кунецка"), "привет")
+        self.assertEqual(
+            _neutralize_handle("Ну ты, Саша, даёшь", "Кунецка"), "Ну ты, даёшь"
+        )
+        self.assertEqual(_neutralize_handle("Ты Саша?", "Кунецка"), "Ты кент?")
+
+    def test_real_sasha_name_is_kept(self):
+        self.assertEqual(
+            _neutralize_handle("Привет, Саша, как дела?", "Саша"),
+            "Привет, Саша, как дела?",
+        )
+
 
 class RetryCorrectionTests(unittest.TestCase):
     def test_deflected_reply_asks_for_current_topic(self):

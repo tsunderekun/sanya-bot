@@ -1121,6 +1121,35 @@ async def _maybe_search_again(
     return result, emoji, sticker, snippets
 
 
+_SELF_ADDRESS_NAMES = (
+    r"(?:сашенька|сашура|сашка|сашок|сашей|саша|сашу|саше|саши|саш|"
+    r"санёк|сенёк|саня|сань|александра|александр|спермер)"
+)
+_SELF_ADDRESS_FULL = re.compile(rf"(?i)^{_SELF_ADDRESS_NAMES}$")
+_SELF_GREETING = re.compile(
+    r"(?i)^([ \t]*(?:привет(?:ик)?|здоров[оа]?|здарова(?:ка)?|хай|ку|"
+    r"доброе\s+утро|добрый\s+(?:день|вечер)|доброй\s+ночи)\b)"
+    rf"([ \t]*[,!:;\-—]?[ \t]*){_SELF_ADDRESS_NAMES}(?![\w])"
+)
+_SELF_LEADING_VOCATIVE = re.compile(rf"(?i)^{_SELF_ADDRESS_NAMES}\s*,\s*")
+_SELF_COMMA_VOCATIVE = re.compile(
+    rf"(?i),\s*{_SELF_ADDRESS_NAMES}(?=\s*(?:[,!?.]|\s|$))"
+)
+_SELF_NAME_SASH = re.compile(
+    r"(?i)(?<!\w)саш(?:енька|ура|ка|ок|ей|а|у|е|и)?(?!\w)"
+)
+
+
+def _strip_wrong_self_address(text: str, sender_name: str) -> str:
+    """Never address the user by the bot's own name (Саша, Саня, Александр)."""
+    if sender_name and _SELF_ADDRESS_FULL.fullmatch(sender_name.strip()):
+        return text
+    text = _SELF_GREETING.sub(r"\1", text)
+    text = _SELF_LEADING_VOCATIVE.sub("", text)
+    text = _SELF_COMMA_VOCATIVE.sub("", text)
+    return _SELF_NAME_SASH.sub("кент", text)
+
+
 def _neutralize_handle(text: str, sender_name: str) -> str:
     """Keep a handle-like display name out of the generated reply.
 
@@ -1128,6 +1157,7 @@ def _neutralize_handle(text: str, sender_name: str) -> str:
     model not to treat them as content, but a deterministic pass is cheaper
     than a retry and guarantees the label never leaks into the answer.
     """
+    text = _strip_wrong_self_address(text, sender_name)
     if not sender_name or not re.search(r"[\d_]", sender_name):
         return text
     pattern = re.compile(rf"(?<!\w)@?{re.escape(sender_name)}(?!\w)", re.IGNORECASE)
