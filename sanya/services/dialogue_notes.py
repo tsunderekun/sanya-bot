@@ -83,7 +83,89 @@ _GENERIC_WORDS = {
     "факты",
     "мемом",
     "прикол",
+    "него",
+    "нему",
+    "его",
+    "она",
+    "они",
+    "оно",
+    "этот",
+    "этом",
+    "этого",
+    "этой",
+    "эту",
+    "эти",
+    "свой",
+    "своя",
+    "свои",
+    "своего",
+    "своей",
+    "своих",
+    "такой",
+    "такая",
+    "такое",
+    "такие",
+    "такого",
+    "такую",
+    "таких",
+    "чтобы",
+    "если",
+    "может",
+    "можешь",
+    "быть",
+    "были",
+    "было",
+    "была",
+    "есть",
+    "просто",
+    "тоже",
+    "себе",
+    "себя",
+    "самый",
+    "самая",
+    "самое",
+    "самые",
+    "модель",
+    "модели",
+    "моделью",
+    "моделей",
+    "моделька",
+    "модельки",
 }
+
+_MIN_FACT_LEN = 8
+
+
+def _split_facts(rows):
+    """Split long profile strings into sentence-sized facts for ranking."""
+    facts = []
+    for row in rows:
+        for line in (row or "").splitlines():
+            line = line.strip()
+            if not line:
+                continue
+            parts = [
+                part.strip()
+                for part in re.split(r"(?<=[.!?;])\s+", line)
+                if part.strip()
+            ]
+            merged = []
+            pending = ""
+            for part in parts:
+                if pending:
+                    part = f"{pending} {part}"
+                    pending = ""
+                if len(part) < _MIN_FACT_LEN:
+                    pending = part
+                else:
+                    merged.append(part)
+            if pending:
+                if merged:
+                    merged[-1] = f"{merged[-1]} {pending}"
+                else:
+                    merged.append(pending)
+            facts.extend(merged)
+    return facts
 
 
 def _anchors(text):
@@ -101,10 +183,22 @@ def _topic_words(text):
 def _pick_rows(rows, text, *, overview=False, limit=4):
     topic = _topic_words(text)
     scored = [(len(topic & _topic_words(row)), i, row) for i, row in enumerate(rows)]
-    ranked = sorted(scored, key=lambda item: (-item[0], -item[1]))
+    if overview:
+        ranked = sorted(scored, key=lambda item: (-item[0], item[1]))
+    else:
+        ranked = sorted(scored, key=lambda item: (-item[0], -item[1]))
     return [
         row.strip() for score, _, row in ranked if row.strip() and (score or overview)
     ][:limit]
+
+
+_OVERVIEW_REQUEST = re.compile(
+    r"\b(?:расскажи|поясни|объясни|саммари)\b", re.I
+)
+
+
+def _is_point_question(text):
+    return bool(PERSON_HARDWARE.search(text)) and not _OVERVIEW_REQUEST.search(text)
 
 
 def _in_scope(repo, profile, chat_id, uid):
@@ -145,7 +239,9 @@ def _person(repo, uid, chat_id, text, reply_user):
     return target if target and _in_scope(repo, target, chat_id, uid) else None
 
 
-def _person_note(repo, profile, chat_id, uid, text, *, brief=False, about_author=False):
+def _person_note(
+    repo, profile, chat_id, uid, text, *, brief=False, about_author=False, overview=True
+):
     name = profile["user_name"] or "Кент"
     if profile["user_id"] in INITIAL_KENTS_PROFILES:
         name = INITIAL_KENTS_PROFILES[profile["user_id"]]["user_name"]
@@ -164,7 +260,13 @@ def _person_note(repo, profile, chat_id, uid, text, *, brief=False, about_author
         ]
     else:
         rows = (profile["persona_notes"] or "").splitlines()
-    selected = _pick_rows(rows, text, overview=True, limit=2 if brief else 5)
+    facts = _split_facts(rows)
+    limit = 2 if brief else 5
+    if not overview:
+        limit = min(limit, 2)
+    selected = _pick_rows(facts, text, overview=overview, limit=limit)
+    if not selected and not overview:
+        selected = ["по этому вопросу ничего не записано"]
     budget = 155 if brief else 1180
     parts = []
     for row in selected:
@@ -324,7 +426,14 @@ def _collect(
     elif include_kents and direct:
         target = _person(repo, uid, chat_id, text, reply_user)
         if target:
-            if note := _person_note(repo, target, chat_id, uid, text):
+            if note := _person_note(
+                repo,
+                target,
+                chat_id,
+                uid,
+                text,
+                overview=not _is_point_question(text),
+            ):
                 notes.append(note)
             lore_question = True
         elif named:

@@ -237,3 +237,104 @@ class IdentityQuestionTests(unittest.IsolatedAsyncioTestCase):
                     self.assertEqual(
                         await db.run(_collect, 42, 42, text, True), ([], False)
                     )
+
+    async def test_granular_profile_returns_only_matching_facts_for_point_question(self):
+        path = Path(self.enterContext(tempfile.TemporaryDirectory())) / "facts.db"
+        async with Database(path) as db:
+            await db.run(
+                Repository.add_kent_fact_entry,
+                43,
+                "Любит кофе и джаз. У него монитор Dell 27 дюймов. "
+                "Видеокарта RTX 3070. Играет в шахматы.",
+                "kent43",
+                "Кент43",
+            )
+            await db.run(
+                Repository.save_message,
+                -100,
+                1,
+                None,
+                43,
+                "kent43",
+                "user",
+                "Привет",
+            )
+            notes, grounded = await db.run(
+                _collect,
+                42,
+                -100,
+                "Спермер, какая модель монитора у @kent43?",
+                True,
+            )
+            joined = " ".join(notes)
+            self.assertTrue(grounded)
+            self.assertIn("Лор о кенте kent43", joined)
+            self.assertIn("Dell", joined)
+            self.assertNotIn("RTX 3070", joined)
+            self.assertNotIn("кофе", joined)
+            self.assertNotIn("шахматы", joined)
+
+    async def test_unknown_point_fact_uses_short_card_without_other_traits(self):
+        path = Path(self.enterContext(tempfile.TemporaryDirectory())) / "unknown.db"
+        async with Database(path) as db:
+            await db.run(
+                Repository.add_kent_fact_entry,
+                44,
+                "У него видеокарта RTX 3070. Любит кофе.",
+                "kent44",
+                "Кент44",
+            )
+            await db.run(
+                Repository.save_message,
+                -100,
+                1,
+                None,
+                44,
+                "kent44",
+                "user",
+                "Привет",
+            )
+            notes, grounded = await db.run(
+                _collect, 42, -100, "Какой монитор у @kent44?", True
+            )
+            joined = " ".join(notes)
+            self.assertTrue(grounded)
+            self.assertIn("Лор о кенте kent44", joined)
+            self.assertIn("ничего не записано", joined)
+            self.assertNotIn("RTX 3070", joined)
+            self.assertNotIn("кофе", joined)
+
+    async def test_ask_about_kents_still_returns_overview_cards(self):
+        path = Path(self.enterContext(tempfile.TemporaryDirectory())) / "overview.db"
+        async with Database(path) as db:
+            notes, grounded = await db.run(
+                _collect, 42, -100, "Спермер, расскажи про кента", True
+            )
+            joined = " ".join(notes)
+            self.assertTrue(grounded)
+            self.assertGreaterEqual(len(notes), 2)
+            self.assertIn("Лор о кенте Витя-ПК", joined)
+            self.assertIn("Витёк", joined)
+            self.assertIn("Лор о кенте Nikolay", joined)
+            self.assertIn("Колян", joined)
+
+    async def test_group_relationship_note_stays_compact_with_granular_profile(self):
+        path = Path(self.enterContext(tempfile.TemporaryDirectory())) / "group-rel.db"
+        async with Database(path) as db:
+            await db.run(
+                Repository.set_persona_notes,
+                42,
+                "Витя-ПК — близкий кент, можно подколоть. "
+                "Секретный факт: боится пауков. Любит джаз.",
+                "vitya",
+                "Витя",
+            )
+            notes, _ = await db.run(
+                _collect, 42, -100, "@ponyeb228 Саня, ты долбаеб", True
+            )
+            joined = " ".join(notes)
+            self.assertIn("Автор: Витя", joined)
+            self.assertIn("Отношения: близкий кент", joined)
+            self.assertIn("дружеский стёб", joined)
+            self.assertNotIn("пауков", joined)
+            self.assertNotIn("джаз", joined)
