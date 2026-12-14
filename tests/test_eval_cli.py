@@ -7,6 +7,13 @@ from scripts.eval.cli import main
 
 
 class EvalCliTests(unittest.TestCase):
+    def test_validate_known_dialogue_dataset_and_alias(self):
+        self.assertEqual(
+            main(["validate", "--cases", "scripts/eval/cases_dialogue_v1.jsonl"]),
+            0,
+        )
+        self.assertEqual(main(["validate", "--cases", "dialogue_v1"]), 0)
+
     def test_validate_and_invalid_dataset(self):
         with tempfile.TemporaryDirectory() as root:
             path = Path(root) / "cases.jsonl"

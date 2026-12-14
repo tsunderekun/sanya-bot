@@ -205,6 +205,39 @@ def _identity_note(profile) -> str:
     )
 
 
+_CLOSE_RELATION = re.compile(
+    r"близк\w*|кореш\w*|мой\s+друг|дружбан\w*|можно\s+подкол\w*|"
+    r"дружеск\w*\s+(?:стёб|стеб|подкол)\w*",
+    re.I,
+)
+
+
+def _relationship_note(profile) -> str:
+    """Compact author relationship/tone for group chats; no dossier facts."""
+    uid = profile["user_id"]
+    notes_text = (profile["persona_notes"] or "").strip()
+    known = uid in INITIAL_KENTS_PROFILES
+    if not (known or _CLOSE_RELATION.search(notes_text)):
+        return ""
+    if known:
+        name = INITIAL_KENTS_PROFILES[uid]["user_name"]
+        if name == "Спермер":
+            return ""
+    else:
+        name = profile["first_name"] or profile["user_name"] or "Кент"
+    handle = profile["user_name"]
+    suffix = (
+        f" (@{handle})"
+        if handle and handle.casefold() != name.casefold()
+        else ""
+    )
+    return (
+        f"Автор: {name}{suffix}. Отношения: близкий кент, "
+        "дружеский стёб и ответный подкол допустимы. "
+        "Это не Саня: Саня — ты. Досье автора не пересказывай."
+    )
+
+
 def _self_note(facts):
     return (
         "Со слов собеседника в этом чате (при расхождении верь ручному лору): "
@@ -296,16 +329,18 @@ def _collect(
             lore_question = True
         elif named:
             lore_question = True
-    if include_kents and chat_id >= 0 and not any(
-        note.startswith("Лор о ") for note in notes
-    ):
-        profile = repo.get_user_profile(uid)
+    if include_kents and not any(note.startswith("Лор о ") for note in notes):
+        get_profile = getattr(repo, "get_user_profile", None)
+        profile = get_profile(uid) if get_profile else None
         if profile:
-            note = _person_note(
-                repo, profile, chat_id, uid, text, brief=True, about_author=True
-            )
-            if not note:
-                note = _identity_note(profile)
+            if chat_id >= 0:
+                note = _person_note(
+                    repo, profile, chat_id, uid, text, brief=True, about_author=True
+                )
+                if not note:
+                    note = _identity_note(profile)
+            else:
+                note = _relationship_note(profile)
             if note:
                 notes.insert(0, note)
     anchors = _anchors(text)

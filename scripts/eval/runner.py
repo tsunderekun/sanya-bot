@@ -19,11 +19,13 @@ import re
 import subprocess
 import sys
 import tempfile
+from collections import Counter
 from contextlib import ExitStack, contextmanager
 from dataclasses import dataclass
 from datetime import datetime, timezone
 from enum import Enum
 from pathlib import Path
+from statistics import median
 from time import monotonic
 from types import SimpleNamespace
 from typing import TYPE_CHECKING, Any
@@ -40,6 +42,7 @@ from sanya.prompts import SYSTEM_PROMPT
 from sanya.repository import Repository
 from sanya.services.chat import process_chat_message
 from sanya.services.queue import EnqueueResult, Request, RequestQueue
+from sanya.services.render import CHAT_FAILURE_REPLIES, CHAT_FALLBACK
 from sanya.services.search import SearchEvidence
 
 if TYPE_CHECKING:
@@ -59,6 +62,179 @@ BOT_USERNAME = "sanya_eval_bot"
 STATUSES = ("ok", "empty", "error", "timeout", "overbudget")
 
 _BUDGET_REPLY = "Запрос целиком не влезает\nКинь его частями тогда"
+
+# Replies produced without the model's own answer. Mirrors the pipeline's
+# fallback list so aggregate metrics can flag them without touching ``sanya/``.
+_FALLBACK_REPLY_TEXTS = frozenset(
+    {
+        CHAT_FALLBACK,
+        "Не получилось собрать ответ. Попробуй ещё раз.",
+        "Не получилось собрать короткую оценку видеокарты. Попробуй ещё раз.",
+        "Не получилось собрать обе части промпта на английском. Попробуй ещё раз.",
+        "Скрипт целиком не собрался\nДавай разобьём задачу на части",
+        *CHAT_FAILURE_REPLIES,
+    }
+)
+_FALLBACK_PREFIXES = (
+    "Там сетка антон походу",
+    "Точные данные: ",
+    "Запрос целиком не влезает",
+)
+_TOKEN_RE = re.compile(r"[0-9a-zA-Zа-яё]+", re.IGNORECASE)
+
+
+def _is_fallback_text(text: str) -> bool:
+    stripped = text.strip()
+    return stripped in _FALLBACK_REPLY_TEXTS or stripped.startswith(
+        _FALLBACK_PREFIXES
+    )
+
+
+def _percentile(values: list[float], q: float) -> float | None:
+    if not values:
+        return None
+    ordered = sorted(float(value) for value in values)
+    if len(ordered) == 1:
+        return ordered[0]
+    position = (len(ordered) - 1) * q
+    lower = int(position)
+    upper = min(lower + 1, len(ordered) - 1)
+    fraction = position - lower
+    return ordered[lower] + (ordered[upper] - ordered[lower]) * fraction
+
+
+def _distribution(values: list[float]) -> dict[str, Any]:
+    clean = [
+        float(value)
+        for value in values
+        if isinstance(value, (int, float)) and not isinstance(value, bool)
+    ]
+    if not clean:
+        return {"p50": None, "p95": None, "count": 0}
+    return {
+        "p50": _percentile(clean, 0.5),
+        "p95": _percentile(clean, 0.95),
+        "count": len(clean),
+    }
+
+
+def _fourgrams(text: str) -> Counter[tuple[str, ...]]:
+    tokens = [token.lower() for token in _TOKEN_RE.findall(text or "")]
+    return Counter(
+        tuple(tokens[index : index + 4]) for index in range(len(tokens) - 3)
+    )
+
+
+def _repeat_4gram_rate(texts: list[str]) -> float | None:
+    """Share of 4-grams repeated beyond their first occurrence across answers."""
+    total = 0
+    counts: Counter[tuple[str, ...]] = Counter()
+    for text in texts:
+        grams = _fourgrams(text)
+        total += sum(grams.values())
+        counts.update(grams)
+    if total == 0:
+        return None
+    repeated = sum(count - 1 for count in counts.values() if count > 1)
+    return repeated / total
+
+
+def _metrics(results: list[dict]) -> dict[str, Any]:
+    """Aggregate evaluation metrics with backward-compatible additive shape."""
+    evaluated = [
+        result
+        for result in results
+        if result.get("status") not in ("error", "timeout")
+    ]
+    ok_results = [result for result in evaluated if result.get("status") == "ok"]
+
+    first_pass = sum(
+        1 for result in ok_results if len(result.get("llm_calls") or []) <= 1
+    )
+    first_pass_success = first_pass / len(ok_results) if ok_results else 0.0
+
+    calls = [len(result.get("llm_calls") or []) for result in evaluated]
+    calls_per_request = {
+        "mean": (sum(calls) / len(calls)) if calls else None,
+        "median": (float(median(calls)) if calls else None),
+        "total": len(calls),
+    }
+
+    answer_texts: list[str] = []
+    for result in results:
+        if result.get("status") not in ("ok", "empty", "overbudget"):
+            continue
+        text = result.get("text")
+        if not isinstance(text, str) or not text.strip():
+            continue
+        # Plain command-dispatch cases contain an enqueue summary, not an
+        # assistant answer; end-to-end commands do have a model answer.
+        if result.get("command") and not result.get("llm_calls"):
+            continue
+        answer_texts.append(text)
+
+    llm_results = [result for result in results if result.get("llm_calls")]
+    latency = _distribution(
+        [
+            result.get("latency_ms")
+            for result in llm_results
+            if isinstance(result.get("latency_ms"), (int, float))
+            and not isinstance(result.get("latency_ms"), bool)
+        ]
+    )
+    queue_wait = _distribution(
+        [
+            result.get("queue_wait_ms")
+            for result in results
+            if isinstance(result.get("queue_wait_ms"), (int, float))
+            and not isinstance(result.get("queue_wait_ms"), bool)
+        ]
+    )
+
+    empty_count = 0
+    fallback_count = 0
+    for result in evaluated:
+        text = result.get("text")
+        text = text if isinstance(text, str) else ""
+        empty = result.get("status") == "empty" or not text.strip()
+        if "fallback" in result:
+            fallback = result.get("fallback") is True
+        else:
+            fallback = _is_fallback_text(text)
+        empty_count += int(empty)
+        fallback_count += int(fallback)
+    denominator = len(evaluated)
+    empty_rate = (empty_count / denominator) if denominator else 0.0
+    fallback_rate = (fallback_count / denominator) if denominator else 0.0
+    empty_or_fallback_rate = (
+        (
+            sum(
+                1
+                for result in evaluated
+                if result.get("status") == "empty"
+                or not str(result.get("text") or "").strip()
+                or (
+                    result.get("fallback") is True
+                    if "fallback" in result
+                    else _is_fallback_text(str(result.get("text") or ""))
+                )
+            )
+            / denominator
+        )
+        if denominator
+        else 0.0
+    )
+
+    return {
+        "first_pass_success": first_pass_success,
+        "llm_calls_per_request": calls_per_request,
+        "repeat_4gram_rate": _repeat_4gram_rate(answer_texts),
+        "latency_ms": latency,
+        "queue_wait_ms": queue_wait,
+        "empty_rate": empty_rate,
+        "fallback_rate": fallback_rate,
+        "empty_or_fallback_rate": empty_or_fallback_rate,
+    }
 
 # 1x1 transparent PNG: deterministic stand-in for network media downloads.
 PNG_FIXTURE = base64.b64decode(
@@ -957,6 +1133,8 @@ async def run_case(
         "quality": quality,
         "llm_calls": llm_calls,
         "error": error,
+        "fallback": _is_fallback_text(text),
+        "command": getattr(case, "command", None),
     }
 
 
@@ -1079,6 +1257,7 @@ def _summary(results: list[dict]) -> dict:
         "flaky_total": len(flaky_results),
         "flaky_failed": flaky_failed,
         "statuses": statuses,
+        "metrics": _metrics(results),
     }
 
 
@@ -1097,8 +1276,10 @@ async def run_cases(
             results.append(result)
             if on_result is not None:
                 on_result(result)
+    summary = _summary(results)
     return {
         "manifest": _manifest(config, _resolve_dataset_path(dataset_path)),
         "cases": results,
-        "summary": _summary(results),
+        "summary": summary,
+        "metrics": dict(summary["metrics"]),
     }

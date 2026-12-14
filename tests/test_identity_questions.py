@@ -146,6 +146,34 @@ class IdentityQuestionTests(unittest.IsolatedAsyncioTestCase):
             self.assertIn("nobody собирает серверы", prompt)
             self.assertNotIn("ничего не записано", str(send.await_args))
 
+    async def test_group_author_relationship_note_is_compact_and_private(self):
+        path = Path(self.enterContext(tempfile.TemporaryDirectory())) / "rel.db"
+        async with Database(path) as db:
+            await db.run(
+                Repository.set_persona_notes,
+                42,
+                "Витя-ПК — близкий кент, можно подколоть\n"
+                "Секретный факт: боится пауков",
+                "vitya",
+                "Витя",
+            )
+            notes, _ = await db.run(
+                _collect, 42, -100, "@ponyeb228 Саня, ты долбаеб", True
+            )
+            joined = " ".join(notes)
+            self.assertIn("Автор: Витя", joined)
+            self.assertIn("Отношения: близкий кент", joined)
+            self.assertIn("дружеский стёб", joined)
+            self.assertNotIn("пауков", joined)
+            self.assertNotIn("Секретный", joined)
+            self.assertNotIn("можно подколоть", joined)
+
+            await db.run(
+                Repository.set_persona_notes, 43, "Любит джаз", "other", "Другой"
+            )
+            notes, _ = await db.run(_collect, 43, -100, "Привет", True)
+            self.assertNotIn("джаз", " ".join(notes))
+
     async def test_name_scope_ambiguity_and_self_without_profile(self):
         path = Path(self.enterContext(tempfile.TemporaryDirectory())) / "identity.db"
         async with Database(path) as db:

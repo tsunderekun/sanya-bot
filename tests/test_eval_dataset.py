@@ -8,6 +8,7 @@ from scripts.eval.dataset import (
     Case,
     evaluate_case,
     load_cases,
+    message_role,
     validate_cases,
 )
 
@@ -673,7 +674,13 @@ def _load_ids(filename: str) -> dict[str, Case]:
 
 @pytest.mark.parametrize(
     "filename",
-    ["cases_v14.jsonl", "cases_p0.jsonl", "cases_p1.jsonl", "cases_p2.jsonl"],
+    [
+        "cases_v14.jsonl",
+        "cases_p0.jsonl",
+        "cases_p1.jsonl",
+        "cases_p2.jsonl",
+        "cases_dialogue_v1.jsonl",
+    ],
 )
 def test_all_dataset_files_load_and_validate(filename: str):
     cases = load_cases(CASES_DIR / filename)
@@ -681,6 +688,53 @@ def test_all_dataset_files_load_and_validate(filename: str):
     assert cases
     assert len({case.id for case in cases}) == len(cases)
     assert validate_cases(cases) == []
+
+
+def test_dialogue_v1_has_required_categories_and_turns():
+    cases = load_cases(CASES_DIR / "cases_dialogue_v1.jsonl")
+    categories = {
+        "daily": 10,
+        "joke": 8,
+        "clarify": 8,
+        "group": 8,
+        "lore": 10,
+        "tech": 6,
+    }
+
+    assert len(cases) == 50
+    counts = {}
+    for case in cases:
+        prefix = case.id.split("_", 1)[0]
+        counts[prefix] = counts.get(prefix, 0) + 1
+        user_turns = [m for m in case.messages if message_role(m) == "user"]
+        assert 3 <= len(user_turns) <= 6, case.id
+        assert message_role(case.messages[-1]) == "user", case.id
+        assert any(message_role(m) == "assistant" for m in case.messages), case.id
+        assert case.source.strip(), case.id
+    assert counts == categories
+
+
+def test_dialogue_v1_covers_reply_to_and_multiple_chat_types():
+    cases = load_cases(CASES_DIR / "cases_dialogue_v1.jsonl")
+
+    assert {case.chat_type for case in cases} == {"private", "supergroup"}
+    with_reply = [case for case in cases if case.reply_to is not None]
+    assert len(with_reply) >= 5
+    assert all(case.reply_to < len(case.messages) for case in with_reply)
+    assert any(case.setup.get("chat_lore") for case in cases)
+    assert any(case.setup.get("author_notes") for case in cases)
+    assert any(case.setup.get("chat_words") for case in cases)
+
+
+def test_resolve_cases_path_supports_dialogue_alias():
+    from scripts.eval.dataset import (
+        DIALOGUE_CASES_PATH,
+        resolve_cases_path,
+    )
+
+    assert resolve_cases_path("dialogue_v1") == DIALOGUE_CASES_PATH
+    assert resolve_cases_path(DIALOGUE_CASES_PATH) == DIALOGUE_CASES_PATH
+    assert resolve_cases_path(DEFAULT_CASES_PATH) == DEFAULT_CASES_PATH
 
 
 def test_load_cases_parses_role_messages_and_reply_to(tmp_path: Path):

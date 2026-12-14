@@ -23,6 +23,7 @@ ENV/
 result.json
 *.jsonl
 !scripts/eval/cases_v14.jsonl
+!scripts/eval/cases_dialogue_v1.jsonl
 
 # Temporary & test files
 1

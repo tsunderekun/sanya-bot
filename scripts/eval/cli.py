@@ -16,7 +16,13 @@ from pathlib import Path
 from typing import Sequence
 
 from scripts.eval.coverage import build_coverage, coverage_gaps
-from scripts.eval.dataset import DEFAULT_CASES_PATH, Case, load_cases, validate_cases
+from scripts.eval.dataset import (
+    DEFAULT_CASES_PATH,
+    Case,
+    load_cases,
+    resolve_cases_path,
+    validate_cases,
+)
 from scripts.eval.index import main as index_main
 from scripts.eval.report import compare_markdown, render_markdown
 from scripts.eval.runner import RunConfig, run_cases
@@ -79,11 +85,16 @@ def _write_text(path: Path, text: str) -> None:
     path.write_text(text, encoding="utf-8")
 
 
+def _cases_path(value: Path) -> Path:
+    return resolve_cases_path(value)
+
+
 def cmd_coverage(args: argparse.Namespace) -> int:
+    path = _cases_path(args.cases)
     try:
-        cases = _load(args.cases)
+        cases = _load(path)
     except (OSError, ValueError) as exc:
-        print(f"error: cannot load {args.cases}: {exc}", file=sys.stderr)
+        print(f"error: cannot load {path}: {exc}", file=sys.stderr)
         return 1
     markdown = build_coverage(cases)
     if args.out:
@@ -104,13 +115,15 @@ def cmd_coverage(args: argparse.Namespace) -> int:
 
 
 def cmd_validate(args: argparse.Namespace) -> int:
-    cases = _load(args.cases)
-    print(f"OK: {len(cases)} cases in {args.cases}")
+    path = _cases_path(args.cases)
+    cases = _load(path)
+    print(f"OK: {len(cases)} cases in {path}")
     return 0
 
 
 def cmd_run(args: argparse.Namespace) -> int:
-    cases = _select(_load(args.cases), args.case_ids, args.limit)
+    cases_path = _cases_path(args.cases)
+    cases = _select(_load(cases_path), args.case_ids, args.limit)
     out = Path(args.out)
     markdown_out = Path(args.markdown_out) if args.markdown_out else out.with_suffix(".md")
     config = RunConfig(
@@ -142,7 +155,7 @@ def cmd_run(args: argparse.Namespace) -> int:
         run_cases(
             cases,
             config,
-            dataset_path=args.cases,
+            dataset_path=cases_path,
             on_result=progress,
         )
     )
@@ -158,6 +171,22 @@ def cmd_run(args: argparse.Namespace) -> int:
         f"coverage={summary['coverage'] * 100:.1f}% "
         f"passed={summary['passed']} quality={summary['quality'] * 100:.1f}%"
     )
+    metrics = summary.get("metrics") or report.get("metrics") or {}
+    if metrics:
+        first_pass = metrics.get("first_pass_success")
+        first_pass_text = (
+            f"{first_pass * 100:.1f}%"
+            if isinstance(first_pass, (int, float)) and not isinstance(first_pass, bool)
+            else "—"
+        )
+        calls = metrics.get("llm_calls_per_request") or {}
+        latency = metrics.get("latency_ms") or {}
+        print(
+            f"metrics: first_pass={first_pass_text} "
+            f"llm_calls_mean={calls.get('mean')} "
+            f"repeat_4gram={metrics.get('repeat_4gram_rate')} "
+            f"latency_p50={latency.get('p50')} latency_p95={latency.get('p95')}"
+        )
     print(f"report: {out}")
     print(f"markdown: {markdown_out}")
 
@@ -209,7 +238,14 @@ def cmd_index(args: argparse.Namespace) -> int:
 
 
 def build_parser() -> argparse.ArgumentParser:
-    parser = argparse.ArgumentParser(prog="python -m scripts.eval.cli")
+    parser = argparse.ArgumentParser(
+        prog="python -m scripts.eval.cli",
+        epilog=(
+            "Datasets: scripts/eval/cases_v14.jsonl (aliases: v14, cases_v14), "
+            "scripts/eval/cases_dialogue_v1.jsonl "
+            "(aliases: dialogue_v1, cases_dialogue_v1)."
+        ),
+    )
     sub = parser.add_subparsers(dest="command", required=True)
 
     coverage = sub.add_parser("coverage", help="report eval dataset coverage")

@@ -106,7 +106,7 @@ class GeneralChatTests(unittest.TestCase):
         self.assertIn("Дружеский стёб подхвати", prompt)
         self.assertIn("панч по ситуации, не по человеку", prompt)
         self.assertIn("не склеивай мат и мемы", prompt)
-        self.assertIn("Репетирует взлёт", prompt)
+        self.assertNotIn("Репетирует взлёт", prompt)
 
     def test_topic_and_uncertainty_guidance_is_limited_to_conversation(self):
         for mode in Mode:
@@ -764,13 +764,52 @@ class ChatContextTests(unittest.IsolatedAsyncioTestCase):
                 self.assertNotIn("тебе 26", system_prompt)
                 self.assertIn("def inventory", send.await_args.args[3])
 
-    async def test_dictionary_question_uses_clean_lexicon_without_service_notes(self):
+    async def test_dictionary_question_prioritizes_custom_chat_words(self):
         with tempfile.TemporaryDirectory() as root:
             async with Database(Path(root) / "dict.db") as db:
                 await db.run(Repository.update_user_profile, 42, "kent", "Кент")
                 await db.run(
                     Repository.add_chat_word, 42, "багет", "тестовое слово"
                 )
+                bot = SimpleNamespace(
+                    get_me=AsyncMock(
+                        return_value=SimpleNamespace(id=9, username="ponyeb228_bot")
+                    )
+                )
+                llm = SimpleNamespace(
+                    generate=AsyncMock(return_value="Слойпер, галька, жодик")
+                )
+                message = SimpleNamespace(
+                    chat=SimpleNamespace(id=42, type="private"),
+                    message_id=1,
+                    from_user=SimpleNamespace(
+                        id=42, username="kent", first_name="Кент"
+                    ),
+                    text="Какие у тебя фразы?",
+                    caption=None,
+                    photo=None,
+                    sticker=None,
+                    reply_to_message=None,
+                )
+                with (
+                    patch("sanya.services.chat.keep_typing", AsyncMock()),
+                    patch(
+                        "sanya.services.chat.send_burst_messages",
+                        AsyncMock(return_value=[2]),
+                    ) as send,
+                ):
+                    await process_chat_message(message, bot, db=db, llm=llm)
+                llm.generate.assert_not_awaited()
+                sent = send.await_args.args[3]
+                self.assertIn("багет", sent)
+                self.assertIn("тестовое слово", sent)
+                self.assertNotIn("Лор о собеседнике", sent)
+                self.assertNotIn("Зови по имени", sent)
+
+    async def test_dictionary_question_without_custom_words_uses_clean_lexicon(self):
+        with tempfile.TemporaryDirectory() as root:
+            async with Database(Path(root) / "dict.db") as db:
+                await db.run(Repository.update_user_profile, 42, "kent", "Кент")
                 bot = SimpleNamespace(
                     get_me=AsyncMock(
                         return_value=SimpleNamespace(id=9, username="ponyeb228_bot")
@@ -807,7 +846,6 @@ class ChatContextTests(unittest.IsolatedAsyncioTestCase):
                 self.assertNotIn("Зови по имени", prompt_text)
                 self.assertNotIn("из заметок", call.kwargs["system_prompt"])
                 self.assertIn("слойпер", prompt_text)
-                self.assertIn("багет", prompt_text)
                 sent = send.await_args.args[3]
                 self.assertNotIn("Лор о собеседнике", sent)
                 self.assertNotIn("Зови по имени", sent)

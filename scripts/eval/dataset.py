@@ -13,7 +13,17 @@ from functools import lru_cache
 from pathlib import Path
 from typing import Any
 
-DEFAULT_CASES_PATH = Path(__file__).with_name("cases_v14.jsonl")
+CASES_DIR = Path(__file__).resolve().parent
+DEFAULT_CASES_PATH = CASES_DIR / "cases_v14.jsonl"
+DIALOGUE_CASES_PATH = CASES_DIR / "cases_dialogue_v1.jsonl"
+DATASET_ALIASES = {
+    "v14": DEFAULT_CASES_PATH,
+    "cases_v14": DEFAULT_CASES_PATH,
+    "cases_v14.jsonl": DEFAULT_CASES_PATH,
+    "dialogue_v1": DIALOGUE_CASES_PATH,
+    "cases_dialogue_v1": DIALOGUE_CASES_PATH,
+    "cases_dialogue_v1.jsonl": DIALOGUE_CASES_PATH,
+}
 
 VALID_MODES = frozenset({"chat", "detail", "code", "prompt"})
 VALID_CHAT_TYPES = frozenset({"private", "supergroup"})
@@ -168,6 +178,15 @@ def _as_messages_tuple(value: Any, *, where: str) -> tuple[str | dict[str, str],
             )
         messages.append({"role": role, "content": content})
     return tuple(messages)
+
+
+def resolve_cases_path(value: Path | str) -> Path:
+    """Resolve a dataset path or a short alias such as ``dialogue_v1``."""
+    path = Path(value)
+    if path.exists():
+        return path
+    alias = DATASET_ALIASES.get(str(value))
+    return alias if alias is not None else path
 
 
 def load_cases(path: Path) -> list[Case]:

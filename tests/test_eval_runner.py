@@ -1163,3 +1163,127 @@ class CommandEndToEndTests(unittest.IsolatedAsyncioTestCase):
             result["text"],
             "enqueue kind=search force_search_query='4070 авито'",
         )
+
+
+class MetricsTests(unittest.IsolatedAsyncioTestCase):
+    def _result(
+        self,
+        *,
+        status="ok",
+        calls=1,
+        latency=100,
+        text="привет как дела у тебя сегодня",
+        fallback=False,
+        command=None,
+        queue_wait=None,
+    ):
+        return {
+            "id": "case",
+            "seed": 42,
+            "status": status,
+            "text": text,
+            "latency_ms": latency,
+            "retries": max(0, calls - 1),
+            "flaky": False,
+            "quality": {"passed": status == "ok"},
+            "llm_calls": [{} for _ in range(calls)],
+            "error": None,
+            "fallback": fallback,
+            "command": command,
+            **({"queue_wait_ms": queue_wait} if queue_wait is not None else {}),
+        }
+
+    def test_summary_metrics_aggregate(self):
+        results = [
+            self._result(calls=2, latency=100, queue_wait=5),
+            self._result(
+                calls=1,
+                latency=300,
+                text="привет как дела у тебя брат",
+            ),
+            self._result(
+                calls=1,
+                latency=500,
+                text="Чёт ответ не собрался",
+                fallback=True,
+                queue_wait=15,
+            ),
+            self._result(status="empty", calls=0, latency=10, text=""),
+        ]
+
+        metrics = runner._summary(results)["metrics"]
+
+        self.assertAlmostEqual(metrics["first_pass_success"], 2 / 3)
+        self.assertEqual(
+            metrics["llm_calls_per_request"],
+            {"mean": 1.0, "median": 1.0, "total": 4},
+        )
+        self.assertAlmostEqual(metrics["repeat_4gram_rate"], 2 / 7)
+        self.assertEqual(metrics["latency_ms"]["count"], 3)
+        self.assertEqual(metrics["latency_ms"]["p50"], 300.0)
+        self.assertAlmostEqual(metrics["latency_ms"]["p95"], 480.0)
+        self.assertEqual(metrics["queue_wait_ms"]["count"], 2)
+        self.assertEqual(metrics["queue_wait_ms"]["p50"], 10.0)
+        self.assertAlmostEqual(metrics["queue_wait_ms"]["p95"], 14.5)
+        self.assertAlmostEqual(metrics["empty_rate"], 0.25)
+        self.assertAlmostEqual(metrics["fallback_rate"], 0.25)
+        self.assertAlmostEqual(metrics["empty_or_fallback_rate"], 0.5)
+
+    def test_summary_metrics_handle_empty_and_old_results(self):
+        metrics = runner._summary([])["metrics"]
+
+        self.assertEqual(metrics["first_pass_success"], 0.0)
+        self.assertIsNone(metrics["llm_calls_per_request"]["mean"])
+        self.assertIsNone(metrics["repeat_4gram_rate"])
+        self.assertEqual(metrics["latency_ms"], {"p50": None, "p95": None, "count": 0})
+        self.assertEqual(metrics["queue_wait_ms"], {"p50": None, "p95": None, "count": 0})
+
+        old = {
+            "status": "ok",
+            "text": "Ща\nСру\nЗапор",
+            "latency_ms": 5,
+            "quality": {"passed": False},
+            "llm_calls": [{}],
+        }
+        old_metrics = runner._summary([old])["metrics"]
+        self.assertEqual(old_metrics["fallback_rate"], 1.0)
+
+    def test_command_dispatch_text_is_not_counted_as_assistant_answer(self):
+        results = [
+            self._result(
+                calls=0,
+                command="search",
+                text="enqueue kind=search force_search_query='x'",
+            ),
+            self._result(
+                calls=0,
+                command="search",
+                text="enqueue kind=search force_search_query='x'",
+            ),
+        ]
+
+        metrics = runner._summary(results)["metrics"]
+        self.assertIsNone(metrics["repeat_4gram_rate"])
+
+    async def test_run_case_marks_fallback_and_run_cases_exposes_metrics(self):
+        from sanya.services.render import CHAT_FALLBACK
+
+        llm = FakeLLM([CHAT_FALLBACK])
+        with patch.object(runner, "_evaluate_case", return_value=dict(PASSED)):
+            result = await run_case(make_case(), RunConfig(), 42, llm=llm)
+
+        self.assertTrue(result["fallback"])
+        self.assertIsNone(result["command"])
+
+        factory = FakeEvalLLMFactory([["Здорово"]])
+        with (
+            patch.object(runner, "EvalLLM", factory),
+            patch.object(runner, "_evaluate_case", return_value=dict(PASSED)),
+        ):
+            report = await run_cases([make_case()], RunConfig())
+
+        self.assertEqual(report["metrics"], report["summary"]["metrics"])
+        self.assertEqual(report["metrics"]["first_pass_success"], 1.0)
+        self.assertEqual(report["metrics"]["llm_calls_per_request"]["mean"], 1.0)
+        self.assertEqual(report["metrics"]["fallback_rate"], 0.0)
+        self.assertTrue(report["cases"][0]["fallback"] is False)

@@ -14,6 +14,7 @@ from .config import (
     NUM_PREDICT_THINK,
     OLLAMA_KEEP_ALIVE,
     OPENAI_BASE_URL,
+    THINKING_POLICY,
     VISION_FALLBACK_MODEL,
     VISION_MODEL_NAME,
 )
@@ -59,6 +60,34 @@ def isolate_thinking(text: str) -> tuple[str, str]:
         offset = mark.end()
     (hidden if depth or channel == "thought" else visible).append(text[offset:])
     return "".join(visible).strip(), "".join(hidden).strip()
+
+
+def _thinking_modes(
+    *,
+    is_detailed_request: bool = False,
+    is_coding_request: bool = False,
+    short_answer: bool = False,
+    enabled: bool | None = None,
+    policy: str | None = None,
+) -> tuple[bool, ...]:
+    """Return the sequence of ``think`` flags for a generate() call.
+
+    ``always`` keeps the historical behaviour (thinking on, retry without it),
+    ``auto`` enables thinking only for DETAIL/CODE requests, and ``never``
+    disables it outright. ENABLE_THINKING=false disables it for any policy.
+    """
+    if enabled is None:
+        enabled = ENABLE_THINKING
+    if policy is None:
+        policy = THINKING_POLICY
+    if not enabled or short_answer:
+        return (False,)
+    policy = (policy or "always").strip().lower()
+    if policy == "never":
+        return (False,)
+    if policy == "auto" and not (is_detailed_request or is_coding_request):
+        return (False,)
+    return (True, False)
 
 
 class Ollama:
@@ -145,9 +174,13 @@ class Ollama:
         )
         if short_answer:
             off = 420
-        # Thinking stays on for chat: without it the model improvises and
-        # hallucinates. keep_alive removes the cold-start penalty.
-        thinking = (True, False) if ENABLE_THINKING and not short_answer else (False,)
+        # Policy controls whether chat uses thinking; keep_alive removes the
+        # cold-start penalty.
+        thinking = _thinking_modes(
+            is_detailed_request=is_detailed_request,
+            is_coding_request=is_coding_request,
+            short_answer=short_answer,
+        )
         async with self._lock:
             try:
                 for think in thinking:

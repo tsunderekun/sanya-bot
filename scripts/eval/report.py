@@ -114,6 +114,74 @@ def _summary_section(summary: dict) -> list[str]:
     return lines
 
 
+def _is_number(value: Any) -> bool:
+    return isinstance(value, (int, float)) and not isinstance(value, bool)
+
+
+def _number(value: Any, digits: int = 2) -> str:
+    if not _is_number(value):
+        return "—"
+    return f"{float(value):.{digits}f}"
+
+
+def _metric_dist(dist: Any, key: str, *, digits: int = 0) -> str:
+    if not isinstance(dist, dict):
+        return "—"
+    value = dist.get(key)
+    if not _is_number(value):
+        return "—"
+    return f"{float(value):.{digits}f}"
+
+
+def _metrics_section(report: dict, summary: dict) -> list[str]:
+    metrics = report.get("metrics")
+    if not isinstance(metrics, dict):
+        metrics = summary.get("metrics")
+    metrics = metrics if isinstance(metrics, dict) else {}
+
+    lines = ["## Метрики", ""]
+    if not metrics:
+        lines += ["_Метрики отсутствуют._", ""]
+        return lines
+
+    calls = metrics.get("llm_calls_per_request")
+    if isinstance(calls, dict):
+        calls_text = (
+            f"среднее {_number(calls.get('mean'))}, "
+            f"медиана {_number(calls.get('median'))} "
+            f"(запросов: {_escape(calls.get('total', '—'))})"
+        )
+    else:
+        calls_text = "—"
+    latency = metrics.get("latency_ms")
+    queue_wait = metrics.get("queue_wait_ms")
+
+    lines += ["| Метрика | Значение |", "| --- | --- |"]
+    lines.append(
+        f"| first_pass_success | {_ratio(metrics.get('first_pass_success'))} |"
+    )
+    lines.append(f"| llm_calls_per_request | {calls_text} |")
+    lines.append(
+        f"| repeat_4gram_rate | {_ratio(metrics.get('repeat_4gram_rate'))} |"
+    )
+    lines.append(
+        "| latency p50 / p95, мс | "
+        f"{_metric_dist(latency, 'p50')} / {_metric_dist(latency, 'p95')} |"
+    )
+    lines.append(
+        "| queue_wait p50 / p95, мс | "
+        f"{_metric_dist(queue_wait, 'p50')} / {_metric_dist(queue_wait, 'p95')} |"
+    )
+    lines.append(f"| empty_rate | {_ratio(metrics.get('empty_rate'))} |")
+    lines.append(f"| fallback_rate | {_ratio(metrics.get('fallback_rate'))} |")
+    lines.append(
+        "| empty_or_fallback_rate | "
+        f"{_ratio(metrics.get('empty_or_fallback_rate'))} |"
+    )
+    lines.append("")
+    return lines
+
+
 def _statuses_section(summary: dict, cases: list[dict]) -> list[str]:
     statuses = summary.get("statuses")
     if not isinstance(statuses, dict) or not statuses:
@@ -177,6 +245,7 @@ def render_markdown(report: dict) -> str:
     lines = ["# Eval report", ""]
     lines += _manifest_section(manifest)
     lines += _summary_section(summary)
+    lines += _metrics_section(report, summary)
     lines += _statuses_section(summary, cases)
     lines += _cases_section(cases)
     return "\n".join(lines).rstrip() + "\n"

@@ -4,13 +4,24 @@
 
 ## Владение файлами
 
-- `scripts/eval/dataset.py`, `scripts/eval/cases_v14.jsonl`, `tests/test_eval_dataset.py` — агент датасета.
+- `scripts/eval/dataset.py`, `scripts/eval/cases_v14.jsonl`, `scripts/eval/cases_dialogue_v1.jsonl`, `tests/test_eval_dataset.py` — агент датасета.
 - `scripts/eval/runner.py`, `tests/test_eval_runner.py` — агент раннера.
 - `scripts/eval/stats.py`, `scripts/eval/report.py`, `tests/test_eval_stats.py` — агент метрик.
 - `scripts/eval/cli.py`, `scripts/eval/README.md` — интегрирует main после возврата агентов.
 - `scripts/__init__.py`, `scripts/eval/__init__.py` — уже созданы, не менять.
 
 Никто не трогает файлы другого агента и рантайм `sanya/`. Раннер использует собственный `EvalLLM`, а не правит `sanya/llm.py`.
+
+## Датасеты
+
+`DEFAULT_CASES_PATH` остаётся `cases_v14.jsonl`. Дополнительный набор
+`cases_dialogue_v1.jsonl` — 50 многотуровых диалогов (3–6 реплик
+пользователя, ответы бота с ролью `assistant`, часть с `reply_to`):
+`daily_*` 10, `joke_*` 8, `clarify_*` 8, `group_*` 8, `lore_*` 10, `tech_*` 6.
+В `dataset.py` для него есть `DIALOGUE_CASES_PATH` и `DATASET_ALIASES`
+(`v14`, `cases_v14`, `dialogue_v1`, `cases_dialogue_v1`), `resolve_cases_path`
+подставляет алиас, если пути с таким именем нет. По умолчанию `run`/`validate`
+по-прежнему используют v14; новый набор запускается явным `--cases`.
 
 ## Кейс
 
@@ -188,6 +199,8 @@ async def run_cases(cases: list[Case], config: RunConfig) -> dict
   "quality": {...},        # evaluate_case
   "llm_calls": [...],
   "error": str | None,
+  "fallback": bool,        # текст — известная fallback-реплика пайплайна
+  "command": str | None,   # имя слэш-команды, если кейс командный
 }
 ```
 
@@ -201,12 +214,40 @@ async def run_cases(cases: list[Case], config: RunConfig) -> dict
   "cases": [...],
   "summary": {
     "total", "evaluated", "coverage", "passed", "quality",
-    "statuses": {"ok": n, "empty": n, ...}
-  }
+    "statuses": {"ok": n, "empty": n, ...},
+    "metrics": {...}
+  },
+  "metrics": {...}  # дубль summary.metrics для удобства
 }
 ```
 
 `quality = passed / evaluated` при `evaluated > 0`, иначе `0.0`. `coverage = evaluated / total`.
+
+`metrics` (аддитивно, старые поля не меняются):
+
+```python
+{
+  "first_pass_success": float,  # доля status=ok с len(llm_calls)<=1
+  "llm_calls_per_request": {"mean": float|None, "median": float|None, "total": int},
+  "repeat_4gram_rate": float|None,  # доля повторных 4-грамм по ответам assistant
+  "latency_ms": {"p50": float|None, "p95": float|None, "count": int},  # только llm_calls!=[] 
+  "queue_wait_ms": {"p50": float|None, "p95": float|None, "count": int},  # если есть в результатах
+  "empty_rate": float,
+  "fallback_rate": float,
+  "empty_or_fallback_rate": float,
+}
+```
+
+`llm_calls_per_request` и `empty_rate`/`fallback_rate` считаются по
+`evaluated` (все статусы кроме `error`/`timeout`). `repeat_4gram_rate`
+собирает непустые тексты `ok`/`empty`/`overbudget`, кроме команд без
+`llm_calls`; токены — `[0-9a-zA-Zа-яё]+` в нижнем регистре, повторные
+вхождения сверх первого делятся на общее число 4-грамм (`None`, если 4-грамм
+нет). `latency_ms` — по всем результатам с непустым `llm_calls`;
+`queue_wait_ms` — по числовым `queue_wait_ms`, если поле появится в
+результатах. `fallback` определяется по известным fallback-репликам
+пайплайна (`CHAT_FALLBACK`, `CHAT_FAILURE_REPLIES`, пинованные/технические
+префиксы), пустой ответ — по `status == "empty"` или пустому `text`.
 
 ## Метрики
 
@@ -244,7 +285,8 @@ def render_markdown(report: dict) -> str
 def compare_markdown(comparison: dict) -> str
 ```
 
-Первый — манифест, summary, статусы, таблица кейсов. Второй — paired-сравнение.
+Первый — манифест, summary, секция «Метрики» (из `metrics`/`summary.metrics`),
+статусы, таблица кейсов. Второй — paired-сравнение.
 
 ## Тесты
 

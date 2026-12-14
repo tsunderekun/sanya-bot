@@ -11,11 +11,33 @@
 
 ```bash
 python -m scripts.eval.cli validate
+python -m scripts.eval.cli validate --cases scripts/eval/cases_dialogue_v1.jsonl
 python -m scripts.eval.cli run --seeds 42,1337
+python -m scripts.eval.cli run --cases scripts/eval/cases_dialogue_v1.jsonl \
+  --seeds 42,1337 --out artifacts/eval/dialogue_v1.json
 python -m scripts.eval.cli compare \
   --baseline artifacts/eval/baseline.json \
   --candidate artifacts/eval/candidate.json
 ```
+
+## Датасеты
+
+| файл | кейсов | что проверяет |
+|---|---:|---|
+| `scripts/eval/cases_v14.jsonl` | 83 | основной регрессионный набор (по умолчанию) |
+| `scripts/eval/cases_p0.jsonl` | 7 | p0-гейт |
+| `scripts/eval/cases_p1.jsonl` | 8 | p1-гейт |
+| `scripts/eval/cases_p2.jsonl` | 2 | p2-гейт |
+| `scripts/eval/cases_dialogue_v1.jsonl` | 50 | многотуровые диалоги (3–6 обменов): быт, шутки, уточнения/смена темы, группа и адресация, лор/неизвестные факты, техвопросы |
+
+`cases_dialogue_v1.jsonl` не входит в дефолтный прогон, чтобы не менять
+базовые цифры: запускайте её явно через
+`python -m scripts.eval.cli run --cases scripts/eval/cases_dialogue_v1.jsonl ...`.
+В `--cases` также работают короткие алиасы `v14`, `cases_v14`,
+`dialogue_v1`, `cases_dialogue_v1`; `validate` и `coverage` принимают их так же.
+Категории диалогового набора: `daily_*` (10), `joke_*` (8), `clarify_*` (8),
+`group_*` (8), `lore_*` (10), `tech_*` (6). У части кейсов проверяется
+подхват предыдущего ответа ассистента или реплай на него через `reply_to`.
 
 `run` по умолчанию стучится в `http://127.0.0.1:11434` и модель
 `sanya-huihui:latest`. Для серверной Ollama из другого места поднимите туннель:
@@ -90,6 +112,30 @@ python -m scripts.eval.cli run --base-url http://127.0.0.1:11435
   остаётся `empty`, но `quality.passed=True` и выставляется
   `quality.empty_allowed=True`. Без флага пустой ответ оценивается как раньше.
 
+## Метрики
+
+В JSON-отчёт добавляется блок `metrics` (и дублируется в `summary.metrics`),
+а в markdown — краткая секция «Метрики»:
+
+- `first_pass_success` — доля кейсов со статусом `ok`, где был не больше
+  одного вызова LLM (`llm_calls <= 1`).
+- `llm_calls_per_request` — среднее и медиана числа вызовов LLM на
+  оцениваемый запрос (`status` не `error`/`timeout`; детерминированные кейсы
+  считаются как 0 вызовов).
+- `repeat_4gram_rate` — доля повторяющихся 4-грамм (слов/токенов в нижнем
+  регистре) среди всех непустых ответов ассистента прогона; команды без
+  модели не учитываются.
+- `latency_ms.p50` / `latency_ms.p95` — задержка по LLM-зависимым кейсам
+  (там, где `llm_calls` не пуст).
+- `queue_wait_ms.p50` / `queue_wait_ms.p95` — ожидание в очереди, если
+  в результатах есть поле `queue_wait_ms`; иначе `null`.
+- `empty_rate`, `fallback_rate`, `empty_or_fallback_rate` — доли пустых
+  ответов, известных fallback-реплик пайплайна и любого из этих исходов
+  среди оцениваемых кейсов.
+
+Поля старых отчётов сохранены; старые JSON без `metrics` рендерятся с
+пометкой «Метрики отсутствуют».
+
 ## Добавить кейс
 
 Добавьте строку в `scripts/eval/cases_v14.jsonl`:
@@ -98,7 +144,12 @@ python -m scripts.eval.cli run --base-url http://127.0.0.1:11435
 {"id":"short_name","mode":"chat","chat_type":"private","messages":["..."],"expect":["..."],"forbid":["..."],"source":"ROADMAP.md:..."}
 {"id":"search_rtx3070","mode":"chat","chat_type":"private","messages":["/s 4070 авито"],"command":"search","expect":["kind=search"],"source":"tests/test_commands.py:..."}
 {"id":"search_rtx3070_e2e","mode":"chat","chat_type":"private","messages":["/s RTX 3070"],"command":"search","command_e2e":true,"setup":{"web_search":true,"search_snippets":"RTX 3070 has 8 GB GDDR6"},"expect":["3070","8 GB"],"source":"ROADMAP.md:..."}
+{"id":"daily_04_kolya_work","mode":"chat","chat_type":"private","messages":["Колян на выходных куда-то звал?",{"role":"assistant","content":"Не, не звал"},{"role":"user","content":"А чем он сейчас занимается?"}],"reply_to":2,"expect":["(?i)(?:колян|не\\s+знаю|хз)"],"source":"dialogue_v1:daily"}
 ```
+
+Многотуровые диалоги из `cases_dialogue_v1.jsonl` используют именно такой
+формат: 3–6 реплик пользователя, ответы бота — объекты
+`{"role":"assistant","content":"…"}`, последняя реплика всегда `user`.
 
 Правила:
 
