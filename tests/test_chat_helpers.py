@@ -169,6 +169,33 @@ class HandleNeutralizationTests(unittest.TestCase):
             "Привет, как дела?",
         )
 
+    def test_made_up_greeting_name_is_stripped_but_known_name_kept(self):
+        allowed = {"кунецка", "кунец", "kunetska."}
+        self.assertEqual(
+            _neutralize_handle(
+                "Привет Паш нормально делаем тут по-тихому\nКак твои дела братан",
+                "kunetska.",
+                allowed,
+            ),
+            "Привет нормально делаем тут по-тихому\nКак твои дела братан",
+        )
+        self.assertEqual(
+            _neutralize_handle("Привет, Паша, как дела?", "kunetska.", allowed),
+            "Привет, как дела?",
+        )
+        self.assertEqual(
+            _neutralize_handle("Ну ты, Паш, даёшь", "kunetska.", allowed),
+            "Ну ты, даёшь",
+        )
+        self.assertEqual(
+            _neutralize_handle("Привет, Кунецка, как сам?", "kunetska.", allowed),
+            "Привет, Кунецка, как сам?",
+        )
+        self.assertEqual(
+            _neutralize_handle("Привет, братан, как дела?", "kunetska.", allowed),
+            "Привет, братан, как дела?",
+        )
+
     def test_leading_and_comma_vocatives_are_stripped(self):
         self.assertEqual(_neutralize_handle("Саша, привет", "Кунецка"), "привет")
         self.assertEqual(

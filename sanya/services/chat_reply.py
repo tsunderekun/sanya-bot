@@ -1138,6 +1138,93 @@ _SELF_COMMA_VOCATIVE = re.compile(
 _SELF_NAME_SASH = re.compile(
     r"(?i)(?<!\w)саш(?:енька|ура|ка|ок|ей|а|у|е|и)?(?!\w)"
 )
+_GREETING_WORD = (
+    r"(?:привет(?:ик)?|здоров[оа]?|здарова(?:ка)?|хай|ку|"
+    r"доброе\s+утро|добрый\s+(?:день|вечер)|доброй\s+ночи)"
+)
+_GENERIC_ADDRESS = frozenset(
+    {
+        "всем",
+        "народ",
+        "брат",
+        "братан",
+        "братишка",
+        "бро",
+        "бротан",
+        "друг",
+        "дружище",
+        "кент",
+        "кенты",
+        "ребята",
+        "парни",
+        "мужики",
+        "родной",
+        "дорогой",
+        "сосед",
+        "чел",
+        "мужик",
+    }
+)
+_GREETING_NAME_RE = re.compile(
+    rf"(?i)^([ \t]*{_GREETING_WORD}\b[ \t]*[,!:;\-—]?[ \t]*)"
+    r"([^\s,!?.]+)([ \t]*[,!?.]*)"
+)
+_LEADING_NAME_GREETING_RE = re.compile(
+    rf"(?i)^([ \t]*)([^\s,!?.]+)([ \t]*[,!]\s*)({_GREETING_WORD}\b)"
+)
+_COMMA_NAME_RE = re.compile(
+    r"(?i),\s*([А-ЯЁA-Z][^\s,!?.]+)\s*(?=[,!?.])"
+)
+
+
+def _is_name_like(token: str, followed_by_comma: bool) -> bool:
+    if not token or not re.fullmatch(r"[A-Za-zА-Яа-яЁё][A-Za-zА-Яа-яЁё\-]{1,24}", token):
+        return False
+    if followed_by_comma:
+        return True
+    return token[0].isupper()
+
+
+def _strip_wrong_names(text: str, names: set[str]) -> str:
+    """Do not address the user by a made-up name, only by known names."""
+
+    def allowed(token: str) -> bool:
+        low = token.casefold()
+        return low in names or low in _GENERIC_ADDRESS
+
+    def greeting_repl(match: re.Match[str]) -> str:
+        prefix, token, punct = match.groups()
+        if allowed(token) or not _is_name_like(token, "," in punct):
+            return match.group(0)
+        rest = text[match.end() :]
+        punct_clean = punct.strip()
+        if punct_clean.startswith(","):
+            base = prefix.rstrip().rstrip(",!:;—").rstrip()
+            if rest.startswith(" "):
+                return base + ","
+            return base
+        if punct_clean[:1] in (".", "!", "?"):
+            return prefix.rstrip() + punct_clean[:1]
+        if rest and rest[0] not in "\n\r":
+            return prefix.rstrip() + " "
+        return prefix.rstrip()
+
+    def leading_repl(match: re.Match[str]) -> str:
+        lead, token, sep, greeting = match.groups()
+        if allowed(token) or not _is_name_like(token, True):
+            return match.group(0)
+        return lead + greeting
+
+    def comma_repl(match: re.Match[str]) -> str:
+        token = match.group(1)
+        if allowed(token):
+            return match.group(0)
+        return ""
+
+    text = _LEADING_NAME_GREETING_RE.sub(leading_repl, text)
+    text = _GREETING_NAME_RE.sub(greeting_repl, text)
+    text = _COMMA_NAME_RE.sub(comma_repl, text)
+    return text
 
 
 def _strip_wrong_self_address(text: str, sender_name: str) -> str:
@@ -1150,18 +1237,55 @@ def _strip_wrong_self_address(text: str, sender_name: str) -> str:
     return _SELF_NAME_SASH.sub("кент", text)
 
 
-def _neutralize_handle(text: str, sender_name: str) -> str:
-    """Keep a handle-like display name out of the generated reply.
+def _neutralize_handle(
+    text: str, sender_name: str, allowed_names: set[str] | None = None
+) -> str:
+    """Keep a handle-like or made-up name out of the generated reply.
 
     Telegram first names can look like ``Protocol_0136``. The prompt asks the
     model not to treat them as content, but a deterministic pass is cheaper
     than a retry and guarantees the label never leaks into the answer.
     """
+    names = set(allowed_names or ())
+    if sender_name:
+        names.add(sender_name.strip(".,!?;:()[]{}\"'«»").casefold())
     text = _strip_wrong_self_address(text, sender_name)
+    text = _strip_wrong_names(text, names)
     if not sender_name or not re.search(r"[\d_]", sender_name):
         return text
     pattern = re.compile(rf"(?<!\w)@?{re.escape(sender_name)}(?!\w)", re.IGNORECASE)
     return pattern.sub("кент", text)
+
+
+def _allowed_address_names(ctx: _ReplyContext, collected: _CollectedNotes) -> set[str]:
+    """Names the bot may use for the current sender (profile, nick, notes)."""
+    names: set[str] = set()
+
+    def add(value: object) -> None:
+        if not isinstance(value, str):
+            return
+        clean = value.strip(".,!?;:()[]{}\"'«»").casefold()
+        if len(clean) >= 2:
+            names.add(clean)
+
+    add(ctx.sender_name)
+    user = getattr(ctx.message, "from_user", None)
+    if user is not None:
+        add(getattr(user, "first_name", None))
+        add(getattr(user, "last_name", None))
+        add(getattr(user, "username", None))
+    for note in collected.notes:
+        for match in re.finditer(
+            r"Лор о (?:кенте|собеседнике)\s*:?\s*([А-ЯЁA-Za-z][\w-]*)", note
+        ):
+            add(match.group(1))
+        for match in re.finditer(
+            r"Зови\s+([А-ЯЁA-Za-z][\w-]*)(?:\s+или\s+([А-ЯЁA-Za-z][\w-]*))?",
+            note,
+        ):
+            add(match.group(1))
+            add(match.group(2))
+    return names
 
 
 async def _generate_with_retries(
@@ -1480,7 +1604,9 @@ async def _generate_reply(
             emoji = None
             sticker = False
             suppress_auto_sticker = True
-    result = _neutralize_handle(result, ctx.sender_name)
+    result = _neutralize_handle(
+        result, ctx.sender_name, _allowed_address_names(ctx, collected)
+    )
     return _GeneratedReply(
         result=result,
         emoji=emoji,
