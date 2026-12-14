@@ -35,6 +35,11 @@ def build_turn(
             if len(note) <= remaining:
                 selected.append(note)
                 remaining -= len(note)
+            elif not selected and remaining > 1:
+                # Keep the most important (first) note, clipped, instead of
+                # dropping all notes when it alone exceeds the budget.
+                selected.append(note[: remaining - 1].rstrip() + "…")
+                remaining = 0
         if selected:
             parts.append(
                 "Справочные заметки: " + json.dumps(selected, ensure_ascii=False)

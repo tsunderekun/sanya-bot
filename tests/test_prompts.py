@@ -4,7 +4,9 @@ from sanya.intent import Mode
 from sanya.memory import build_turn, estimate_tokens, fit_prompt
 from sanya.prompts import (
     CAPTION_PROMPT,
+    CORE_FACTS,
     MODE_PROMPTS,
+    ROFL_PROMPT,
     SYSTEM_PROMPT,
     build_system_prompt,
 )
@@ -76,6 +78,31 @@ class PromptTests(unittest.TestCase):
         self.assertNotIn("**", _GPU_REVIEW_PROMPT)
         self.assertNotIn("три коротких пункта", _GPU_REVIEW_PROMPT)
         self.assertIn("без заголовков, жирного и списков", _GPU_REVIEW_PROMPT)
+
+    def test_vitya_static_facts_share_single_source(self):
+        from sanya.lore import (
+            CONFIRMED_HARDWARE,
+            INITIAL_KENTS_PROFILES,
+            VITYA_8700_FACT,
+            VITYA_GPU_MODEL,
+            VITYA_UID,
+        )
+
+        notes = INITIAL_KENTS_PROFILES[VITYA_UID]["notes"]
+        self.assertIn(VITYA_GPU_MODEL, notes)
+        self.assertIn(VITYA_8700_FACT, notes)
+        self.assertIn(VITYA_GPU_MODEL, CONFIRMED_HARDWARE[VITYA_UID])
+
+    def test_kezdnut_meaning_matches_vocabulary_and_meme_lore(self):
+        from sanya.services.meme_lore import meme_lore_reply
+        from sanya.vocabulary import BUILTIN_INDEX
+
+        meaning = BUILTIN_INDEX["кезднуть"]
+        self.assertIn("войс", meaning)
+        self.assertIn(meaning, CORE_FACTS)
+        self.assertIn(meaning, ROFL_PROMPT)
+        self.assertIn("войс", build_system_prompt(Mode.CHAT, "привет"))
+        self.assertIn("войс", meme_lore_reply("Объясни, что такое кезднуть"))
 
     def test_network_lore_is_relevant_and_does_not_repeat_general_guidance(self):
         prompt = build_system_prompt(Mode.CHAT, "как настроить DNS")

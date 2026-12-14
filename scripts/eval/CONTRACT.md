@@ -20,7 +20,9 @@ class Case:
     id: str
     mode: str                 # chat | detail | code | prompt
     chat_type: str            # private | supergroup
-    messages: tuple[str, ...] # реплики пользователя; последняя — текущая
+    # реплики до текущей: строка = user, {"role","content"} = user/assistant
+    messages: tuple[str | dict[str, str], ...]
+    reply_to: int | None = None      # 1-based индекс прошлой реплики (реплай)
     expect: tuple[str, ...] = ()     # regex, которые должны совпасть
     forbid: tuple[str, ...] = ()     # regex, которые не должны совпасть
     min_chars: int | None = None
@@ -32,6 +34,27 @@ class Case:
     command: str | None = None # слэш-команда вместо чат-пайплайна
     command_e2e: bool = False  # команда -> RequestQueue.work -> process_chat_message
 ```
+
+JSONL `messages` — массив строк (реплики пользователя, обратная совместимость)
+или объектов `{"role": "user" | "assistant", "content": "..."}`. Последний
+элемент всегда `user` (текущее входящее сообщение); `assistant` обязан идти
+после `user`. Строки и `role: "user"` раннер сохраняет как `role="user"`,
+а `assistant` — как настоящий ответ бота (`scoped_answer=1`, привязка к
+предыдущему вопросу), поэтому в истории модели они приходят с
+`role="assistant"`.
+
+`reply_to: int | null` — необязательный 1-based индекс более раннего элемента
+`messages` (совпадает с `message_id` фикстуры). Раннер кладёт в
+`message.reply_to_message` текст/автора этой реплики; для `assistant`
+`from_user.id == BOT_ID`, поэтому пайплайн видит реплай боту (`is_reply_to_bot`,
+ветка `get_dialogue_rows`, `Контекст реплая`). Без `reply_to` поле
+`reply_to_message` равно `None`. Нецелый `reply_to`, ссылка на текущую/будущую
+реплику или реплай без истории не проходят `validate_cases`.
+
+`forbid` должен запрещать утверждение/утечку, а не слово в отрицании или
+цитате из промпта: например, «Не офисный айтишник» — валидный ответ, поэтому
+запрещается утверждение «я айтишник / работаю в офисе», а не токен
+`айтишник`.
 
 `setup` (все ключи опциональны): `author_notes: str`, `author_username: str`,
 `author_first_name: str`, `chat_lore: str`, `force_gpu_query: str`,
@@ -120,7 +143,7 @@ def evaluate_case(case: Case, text: str) -> dict
 
 В ветке разрешённой пустоты добавляется ключ `"empty_allowed": True`.
 
-JSONL: один объект на строку. `id` уникален, `messages` непустой, regex компилируются. `mode` — одно из четырёх значений. `allow_empty` должен быть `bool`, иначе `validate_cases` возвращает ошибку.
+JSONL: один объект на строку. `id` уникален, `messages` непустой, regex компилируются. `mode` — одно из четырёх значений. `allow_empty` должен быть `bool`, иначе `validate_cases` возвращает ошибку. `messages` и `reply_to` проверяются по правилам ролей/границ выше.
 
 ## Раннер
 
@@ -153,7 +176,7 @@ async def run_case(case: Case, config: RunConfig, seed: int) -> dict
 async def run_cases(cases: list[Case], config: RunConfig) -> dict
 ```
 
-`run_case` использует настоящий `process_chat_message` с временной SQLite, фейковым `Bot` и `Message`, а `send_burst_messages` подменяет, чтобы поймать отправленный текст. Для кейса с `command` и без `command_e2e` вместо пайплайна вызывается соответствующий хендлер с `FakeRequestQueue`; LLM не вызывается, `llm_calls` пуст, `retries = 0`, а `text` строится из очереди или реплики. Для `command_e2e` хендлер, настоящий `RequestQueue.work` и `process_chat_message` выполняются в одном контексте фикстур; `text` — реально отправленный ответ/подпись, `llm_calls` и `retries` считаются как в чат-пути. Статус `empty` сохраняется для пустого ответа и при `allow_empty: true`; в этом случае `quality.passed=True` и есть `quality.empty_allowed=True`. Возвращает:
+`run_case` использует настоящий `process_chat_message` с временной SQLite, фейковым `Bot` и `Message`, а `send_burst_messages` подменяет, чтобы поймать отправленный текст. История фикстуры сохраняется с ролями (`user`/`assistant`), а `reply_to` собирает `message.reply_to_message` (включая `from_user` бота для реплик ассистента). Для кейса с `command` и без `command_e2e` вместо пайплайна вызывается соответствующий хендлер с `FakeRequestQueue`; LLM не вызывается, `llm_calls` пуст, `retries = 0`, а `text` строится из очереди или реплики. Для `command_e2e` хендлер, настоящий `RequestQueue.work` и `process_chat_message` выполняются в одном контексте фикстур; `text` — реально отправленный ответ/подпись, `llm_calls` и `retries` считаются как в чат-пути. Статус `empty` сохраняется для пустого ответа и при `allow_empty: true`; в этом случае `quality.passed=True` и есть `quality.empty_allowed=True`. Возвращает:
 ```python
 {
   "id": str,

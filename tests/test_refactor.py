@@ -15,7 +15,7 @@ from sanya.handlers.memory import cmd_delchat, cmd_delfact, cmd_delkent
 from sanya.intent import Mode, classify_intent, may_search
 from sanya.llm import Ollama, isolate_thinking
 from sanya.main import build_dispatcher
-from sanya.memory import estimate_tokens, fit_prompt
+from sanya.memory import build_turn, estimate_tokens, fit_prompt
 from sanya.repository import Repository
 from sanya.services.chat import process_chat_message
 from sanya.services.render import (
@@ -479,3 +479,93 @@ class DatabaseTests(unittest.IsolatedAsyncioTestCase):
                 self.assertEqual(await db.run(Repository.get_kent_fact_entries, uid), [])
                 self.assertEqual(await db.run(Repository.get_chat_lore_entries, chat_id), [])
                 self.assertEqual(await db.run(Repository.get_auto_facts, "chat", chat_id), [])
+
+
+class MemoryNotesBudgetTests(unittest.TestCase):
+    def test_oversized_first_note_is_clipped_and_kept(self):
+        note = "Важная заметка: " + "x" * 3000
+        turn = build_turn("привет", notes=[note, "вторая"])
+        content = turn["content"]
+        self.assertIn("Справочные заметки", content)
+        self.assertIn("Важная заметка:", content)
+        self.assertIn("…", content)
+        self.assertNotIn("x" * 1700, content)
+
+    def test_notes_within_budget_are_kept_in_full(self):
+        turn = build_turn("привет", notes=["первая", "вторая"])
+        self.assertIn("первая", turn["content"])
+        self.assertIn("вторая", turn["content"])
+        self.assertNotIn("…", turn["content"])
+
+
+class SaveMessageResultTests(unittest.IsolatedAsyncioTestCase):
+    def test_save_message_returns_true_and_persists_row(self):
+        with sqlite3.connect(":memory:") as conn:
+            conn.row_factory = sqlite3.Row
+            from sanya.schema import initialize
+
+            initialize(conn)
+            repo = Repository(conn)
+            self.assertTrue(
+                repo.save_message(-100, 7, None, 42, "kent", "user", "привет")
+            )
+            row = repo.get_message(-100, 7)
+            self.assertEqual(row["content"], "привет")
+
+    def test_save_message_returns_false_and_logs_on_sqlite_error(self):
+        from sanya.schema import initialize
+
+        conn = sqlite3.connect(":memory:")
+        conn.row_factory = sqlite3.Row
+        initialize(conn)
+        repo = Repository(conn)
+        conn.close()
+        with self.assertLogs(level="ERROR") as logs:
+            self.assertFalse(
+                repo.save_message(-100, 7, None, 42, "kent", "user", "привет")
+            )
+        self.assertIn("Ошибка сохранения сообщения", logs.output[0])
+
+    async def test_handler_does_not_analyze_phrases_when_save_fails(self):
+        from sanya.handlers.chat import handle_message
+
+        calls = []
+
+        async def run(method, *args):
+            calls.append(method)
+            if method is Repository.save_message:
+                return False
+            return None
+
+        db = SimpleNamespace(run=run)
+        requests = SimpleNamespace(
+            enqueue=AsyncMock(),
+            last_proactive={},
+            proactive_history={},
+        )
+        bot = SimpleNamespace(
+            get_me=AsyncMock(
+                return_value=SimpleNamespace(id=99, username="ponyeb228_bot")
+            )
+        )
+        message = SimpleNamespace(
+            from_user=SimpleNamespace(
+                id=42, is_bot=False, username="kent", first_name="Кент"
+            ),
+            chat=SimpleNamespace(id=-100, type="supergroup", title="Тест"),
+            message_id=1,
+            reply_to_message=None,
+            text="просто болтаю",
+            caption=None,
+            photo=None,
+            sticker=None,
+        )
+        with (
+            patch("sanya.handlers.chat.maybe_send_horse", AsyncMock(return_value=False)),
+            patch("sanya.handlers.chat.try_react_whale", AsyncMock()),
+            self.assertLogs(level="ERROR"),
+        ):
+            await handle_message(message, bot, db, requests)
+        self.assertIn(Repository.save_message, calls)
+        self.assertNotIn(Repository.analyze_chat_phrases, calls)
+        requests.enqueue.assert_not_awaited()

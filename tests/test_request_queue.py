@@ -209,6 +209,32 @@ class RequestQueueTests(unittest.IsolatedAsyncioTestCase):
                 await asyncio.gather(worker, return_exceptions=True)
                 await queue.close()
 
+    async def test_old_cooldown_timestamps_are_pruned_while_fresh_remain(self):
+        now = 1000.0
+
+        def make(user_id):
+            return SimpleNamespace(
+                from_user=SimpleNamespace(id=user_id),
+                chat=SimpleNamespace(id=-100),
+                message_id=user_id,
+                text="",
+            )
+
+        with (
+            patch("sanya.services.queue.USER_COOLDOWN_SECONDS", 5.0),
+            patch("sanya.services.queue.ADMIN_IDS", set()),
+            patch("sanya.services.queue.monotonic", side_effect=lambda: now),
+        ):
+            queue = RequestQueue()
+            queue._last_request = {1: 100.0, 2: 996.0}
+            self.assertIs(await queue.enqueue(make(4)), EnqueueResult.ACCEPTED)
+            self.assertNotIn(1, queue._last_request)
+            self.assertIn(2, queue._last_request)
+            self.assertIn(4, queue._last_request)
+            self.assertIs(
+                await queue.enqueue(make(2)), EnqueueResult.COOLDOWN
+            )
+
     async def test_slow_request_preserves_order_and_reports_wait_and_rejections(self):
         started = asyncio.Event()
         release = asyncio.Event()

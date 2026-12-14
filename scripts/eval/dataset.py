@@ -18,6 +18,7 @@ DEFAULT_CASES_PATH = Path(__file__).with_name("cases_v14.jsonl")
 VALID_MODES = frozenset({"chat", "detail", "code", "prompt"})
 VALID_CHAT_TYPES = frozenset({"private", "supergroup"})
 VALID_REPLY_MODES = frozenset({"normal", "rofl", "safe"})
+VALID_MESSAGE_ROLES = frozenset({"user", "assistant"})
 SETUP_KEYS = frozenset(
     {
         "author_notes",
@@ -49,6 +50,7 @@ CASE_KEYS = frozenset(
         "mode",
         "chat_type",
         "messages",
+        "reply_to",
         "expect",
         "forbid",
         "min_chars",
@@ -72,7 +74,13 @@ class Case:
     id: str
     mode: str  # chat | detail | code | prompt
     chat_type: str  # private | supergroup
-    messages: tuple[str, ...]  # user replies; the last one is current
+    # Turns before the current one: plain strings are user turns, or
+    # {"role": "user" | "assistant", "content": "..."} for explicit roles.
+    # The last message is always the current user message.
+    messages: tuple[str | dict[str, str], ...]
+    # Optional 1-based index into ``messages`` (same as its fixture
+    # message_id): the current message is a Telegram reply to that turn.
+    reply_to: int | None = None
     expect: tuple[str, ...] = ()  # regexes that must match
     forbid: tuple[str, ...] = ()  # regexes that must not match
     min_chars: int | None = None
@@ -99,6 +107,23 @@ def _where(path: Path, line_no: int) -> str:
     return f"{path.name}:{line_no}"
 
 
+def message_role(message: Any) -> str:
+    """Return the role of a fixture turn; plain strings are user turns."""
+    if isinstance(message, dict):
+        role = message.get("role")
+        if isinstance(role, str) and role:
+            return role
+    return "user"
+
+
+def message_text(message: Any) -> str:
+    """Return the text of a fixture turn (string or role object)."""
+    if isinstance(message, dict):
+        content = message.get("content")
+        return content if isinstance(content, str) else ""
+    return message if isinstance(message, str) else ""
+
+
 def _as_text_tuple(value: Any, *, key: str, where: str) -> tuple[str, ...]:
     if isinstance(value, str) or not isinstance(value, (list, tuple)):
         raise ValueError(f"{where}: '{key}' must be a JSON array of strings")
@@ -106,6 +131,43 @@ def _as_text_tuple(value: Any, *, key: str, where: str) -> tuple[str, ...]:
         if not isinstance(item, str):
             raise ValueError(f"{where}: '{key}[{index}]' must be a string")
     return tuple(value)
+
+
+def _as_messages_tuple(value: Any, *, where: str) -> tuple[str | dict[str, str], ...]:
+    if isinstance(value, str) or not isinstance(value, (list, tuple)):
+        raise ValueError(
+            f"{where}: 'messages' must be a JSON array of strings or "
+            "{role, content} objects"
+        )
+    messages: list[str | dict[str, str]] = []
+    for index, item in enumerate(value):
+        if isinstance(item, str):
+            messages.append(item)
+            continue
+        if not isinstance(item, dict):
+            raise ValueError(
+                f"{where}: 'messages[{index}]' must be a string or "
+                "{role, content} object"
+            )
+        unknown = sorted(set(item) - {"role", "content"})
+        if unknown:
+            raise ValueError(
+                f"{where}: 'messages[{index}]' has unknown field(s): "
+                + ", ".join(unknown)
+            )
+        role = item.get("role")
+        content = item.get("content")
+        if not isinstance(role, str) or role not in VALID_MESSAGE_ROLES:
+            raise ValueError(
+                f"{where}: 'messages[{index}].role' must be one of "
+                + ", ".join(sorted(VALID_MESSAGE_ROLES))
+            )
+        if not isinstance(content, str):
+            raise ValueError(
+                f"{where}: 'messages[{index}].content' must be a string"
+            )
+        messages.append({"role": role, "content": content})
+    return tuple(messages)
 
 
 def load_cases(path: Path) -> list[Case]:
@@ -137,14 +199,20 @@ def load_cases(path: Path) -> list[Case]:
             command = raw.get("command")
             if command is not None and not isinstance(command, str):
                 raise ValueError(f"{where}: 'command' must be a string")
+            reply_to = raw.get("reply_to")
+            if reply_to is not None and (
+                isinstance(reply_to, bool) or not isinstance(reply_to, int)
+            ):
+                raise ValueError(
+                    f"{where}: 'reply_to' must be an integer or null"
+                )
             cases.append(
                 Case(
                     id=raw["id"],
                     mode=raw["mode"],
                     chat_type=raw["chat_type"],
-                    messages=_as_text_tuple(
-                        raw["messages"], key="messages", where=where
-                    ),
+                    messages=_as_messages_tuple(raw["messages"], where=where),
+                    reply_to=reply_to,
                     expect=_as_text_tuple(
                         raw.get("expect") or (), key="expect", where=where
                     ),
@@ -213,14 +281,78 @@ def validate_cases(cases: list[Case]) -> list[str]:
                 f"{', '.join(sorted(VALID_CHAT_TYPES))}"
             )
 
-        if not isinstance(case.messages, (list, tuple)) or not case.messages:
+        messages_valid = isinstance(case.messages, (list, tuple)) and bool(
+            case.messages
+        )
+        if not messages_valid:
             errors.append(f"case {case_id}: messages must not be empty")
         else:
+            seen_user = False
             for index, message in enumerate(case.messages):
-                if not isinstance(message, str) or not message.strip():
+                if isinstance(message, str):
+                    if not message.strip():
+                        errors.append(
+                            f"case {case_id}: messages[{index}] must be a non-empty string"
+                        )
+                    else:
+                        seen_user = True
+                    continue
+                if isinstance(message, dict):
+                    unknown = sorted(set(message) - {"role", "content"})
+                    if unknown:
+                        errors.append(
+                            f"case {case_id}: messages[{index}] has unknown "
+                            f"field(s): {', '.join(unknown)}"
+                        )
+                    role = message.get("role")
+                    content = message.get("content")
+                    if not isinstance(role, str) or role not in VALID_MESSAGE_ROLES:
+                        errors.append(
+                            f"case {case_id}: messages[{index}].role must be one of "
+                            f"{', '.join(sorted(VALID_MESSAGE_ROLES))}"
+                        )
+                    elif role == "assistant" and not seen_user:
+                        errors.append(
+                            f"case {case_id}: messages[{index}] assistant message "
+                            "must follow a user message"
+                        )
+                    elif role == "user" and isinstance(content, str) and content.strip():
+                        seen_user = True
+                    if not isinstance(content, str) or not content.strip():
+                        errors.append(
+                            f"case {case_id}: messages[{index}].content must be "
+                            "a non-empty string"
+                        )
+                    continue
+                errors.append(
+                    f"case {case_id}: messages[{index}] must be a non-empty string "
+                    "or {role, content} object"
+                )
+            last = case.messages[-1]
+            last_role = message_role(last)
+            if isinstance(last, str) or (
+                isinstance(last, dict) and isinstance(last.get("role"), str)
+            ):
+                if last_role != "user":
                     errors.append(
-                        f"case {case_id}: messages[{index}] must be a non-empty string"
+                        f"case {case_id}: last message must be a user message"
                     )
+
+        reply_to = getattr(case, "reply_to", None)
+        if reply_to is not None:
+            if isinstance(reply_to, bool) or not isinstance(reply_to, int):
+                errors.append(
+                    f"case {case_id}: reply_to must be an integer or null"
+                )
+            elif not messages_valid or len(case.messages) < 2:
+                errors.append(
+                    f"case {case_id}: reply_to requires an earlier message"
+                )
+            elif not 1 <= reply_to < len(case.messages):
+                errors.append(
+                    f"case {case_id}: reply_to must be an earlier message "
+                    f"index (1..{len(case.messages) - 1})"
+                )
 
         if not isinstance(case.source, str):
             errors.append(f"case {case_id}: source must be a string")

@@ -81,6 +81,71 @@ class IdentityQuestionTests(unittest.IsolatedAsyncioTestCase):
                 search.assert_not_awaited()
                 self.assertIn("ничего не записано", send.await_args.args[3])
 
+    async def test_empty_lore_notes_use_reply_or_fresh_dialogue_before_refusing(self):
+        path = Path(self.enterContext(tempfile.TemporaryDirectory())) / "identity.db"
+        async with Database(path) as db:
+            bot = NS(get_me=AsyncMock(return_value=NS(id=9, username="ponyeb228_bot")))
+            llm = NS(generate=AsyncMock(return_value="Noboby собирает серверы."))
+            reply = NS(
+                message_id=999,
+                from_user=NS(id=43, username="other", first_name="Other"),
+                text="nobody вчера говорил, что собирает серверы.",
+                photo=None,
+                sticker=None,
+            )
+            message = NS(
+                chat=NS(id=-100, type="supergroup"),
+                from_user=NS(id=42, username="author", first_name="Author"),
+                message_id=1,
+                text="Спермер, кто такой @nobody?",
+                caption=None,
+                photo=None,
+                sticker=None,
+                reply_to_message=reply,
+            )
+            with (
+                patch("sanya.services.chat.keep_typing", AsyncMock()),
+                patch(
+                    "sanya.services.chat.send_burst_messages",
+                    AsyncMock(return_value=[2]),
+                ) as send,
+            ):
+                await process_chat_message(message, bot, db=db, llm=llm)
+            llm.generate.assert_awaited()
+            prompt = "\n".join(
+                turn["content"] for turn in llm.generate.await_args.args[0]
+            )
+            self.assertIn("nobody вчера говорил", prompt)
+            self.assertNotIn("ничего не записано", str(send.await_args))
+
+            await db.run(
+                Repository.save_message,
+                -100,
+                10,
+                None,
+                42,
+                "author",
+                "user",
+                "nobody собирает серверы.",
+            )
+            llm.generate.reset_mock()
+            message.message_id = 11
+            message.reply_to_message = None
+            with (
+                patch("sanya.services.chat.keep_typing", AsyncMock()),
+                patch(
+                    "sanya.services.chat.send_burst_messages",
+                    AsyncMock(return_value=[12]),
+                ) as send,
+            ):
+                await process_chat_message(message, bot, db=db, llm=llm)
+            llm.generate.assert_awaited()
+            prompt = "\n".join(
+                turn["content"] for turn in llm.generate.await_args.args[0]
+            )
+            self.assertIn("nobody собирает серверы", prompt)
+            self.assertNotIn("ничего не записано", str(send.await_args))
+
     async def test_name_scope_ambiguity_and_self_without_profile(self):
         path = Path(self.enterContext(tempfile.TemporaryDirectory())) / "identity.db"
         async with Database(path) as db:

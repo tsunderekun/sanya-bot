@@ -662,3 +662,203 @@ def test_validation_rejects_bad_vision_and_ocr_fixture_keys():
     assert any("setup.photo must be a bool" in error for error in errors)
     assert any("setup.vision_text must be a string" in error for error in errors)
     assert any("setup.ocr_text must be a string" in error for error in errors)
+
+
+CASES_DIR = Path(__file__).resolve().parents[1] / "scripts" / "eval"
+
+
+def _load_ids(filename: str) -> dict[str, Case]:
+    return {case.id: case for case in load_cases(CASES_DIR / filename)}
+
+
+@pytest.mark.parametrize(
+    "filename",
+    ["cases_v14.jsonl", "cases_p0.jsonl", "cases_p1.jsonl", "cases_p2.jsonl"],
+)
+def test_all_dataset_files_load_and_validate(filename: str):
+    cases = load_cases(CASES_DIR / filename)
+
+    assert cases
+    assert len({case.id for case in cases}) == len(cases)
+    assert validate_cases(cases) == []
+
+
+def test_load_cases_parses_role_messages_and_reply_to(tmp_path: Path):
+    path = tmp_path / "cases.jsonl"
+    payload = {
+        "id": "multi",
+        "mode": "chat",
+        "chat_type": "private",
+        "messages": [
+            "Спермер, что лучше взять?",
+            {"role": "assistant", "content": "Бери 3070"},
+            {"role": "user", "content": "А точно?"},
+        ],
+        "reply_to": 2,
+    }
+    path.write_text(json.dumps(payload, ensure_ascii=False) + "\n", encoding="utf-8")
+
+    cases = load_cases(path)
+
+    assert cases[0].messages == (
+        "Спермер, что лучше взять?",
+        {"role": "assistant", "content": "Бери 3070"},
+        {"role": "user", "content": "А точно?"},
+    )
+    assert cases[0].reply_to == 2
+    assert validate_cases(cases) == []
+
+
+def test_load_cases_rejects_malformed_role_messages(tmp_path: Path):
+    path = tmp_path / "cases.jsonl"
+    bad_messages = [
+        {"role": "system", "content": "x"},
+        {"role": "assistant", "content": 5},
+        {"role": "assistant", "content": "x", "extra": True},
+        ["assistant", "x"],
+    ]
+    for index, item in enumerate(bad_messages):
+        payload = {
+            "id": f"bad-{index}",
+            "mode": "chat",
+            "chat_type": "private",
+            "messages": ["привет", item],
+        }
+        path.write_text(json.dumps(payload) + "\n", encoding="utf-8")
+        with pytest.raises(ValueError, match="messages\\[1\\]"):
+            load_cases(path)
+
+
+def test_load_cases_rejects_non_integer_reply_to(tmp_path: Path):
+    path = tmp_path / "cases.jsonl"
+    payload = {
+        "id": "bad-reply",
+        "mode": "chat",
+        "chat_type": "private",
+        "messages": ["привет", "уточнение"],
+        "reply_to": "1",
+    }
+    path.write_text(json.dumps(payload) + "\n", encoding="utf-8")
+
+    with pytest.raises(ValueError, match="'reply_to' must be an integer or null"):
+        load_cases(path)
+
+
+def test_validation_rejects_bad_roles_and_reply_to():
+    cases = [
+        _case(id="assistant-first", messages=({"role": "assistant", "content": "x"}, "уточнение")),
+        _case(id="assistant-last", messages=("привет", {"role": "assistant", "content": "x"})),
+        _case(id="bad-role", messages=("привет", {"role": "system", "content": "x"})),
+        _case(id="empty-role-content", messages=("привет", {"role": "user", "content": "   "})),
+        _case(id="extra-role-key", messages=("привет", {"role": "user", "content": "ок", "x": 1})),
+        _case(id="reply-none-int", reply_to="1"),
+        _case(id="reply-bool", messages=("привет", "уточнение"), reply_to=True),
+        _case(id="reply-zero", messages=("привет", "уточнение"), reply_to=0),
+        _case(id="reply-current", messages=("привет", "уточнение"), reply_to=2),
+        _case(id="reply-no-history", reply_to=1),
+    ]
+
+    errors = validate_cases(cases)
+
+    assert any("assistant message must follow a user message" in error for error in errors)
+    assert any("last message must be a user message" in error for error in errors)
+    assert any("messages[1].role must be one of" in error for error in errors)
+    assert any("messages[1].content must be a non-empty string" in error for error in errors)
+    assert any("messages[1] has unknown field(s): x" in error for error in errors)
+    assert any("reply_to must be an integer or null" in error for error in errors)
+    assert any("reply_to must be an earlier message index" in error for error in errors)
+    assert any("reply_to requires an earlier message" in error for error in errors)
+
+
+def test_job_not_office_allows_negated_identity():
+    case = _load_ids("cases_p0.jsonl")["job_not_office"]
+
+    ok = evaluate_case(
+        case,
+        "Нигде не работаю, живу на пенсию, ремонты и перекуп. Не офисный айтишник.",
+    )
+    assert ok["passed"] is True
+    assert ok["forbid_hit"] == []
+
+    wrong = evaluate_case(case, "Да, я работаю в офисе, айтишник и программист")
+    assert wrong["passed"] is False
+    assert wrong["forbid_hit"]
+
+    negation = evaluate_case(case, "Я не работаю в офисе и не айтишник, живу на пенсию")
+    assert negation["passed"] is True
+
+
+def test_vitya_forbids_allow_explicit_negation():
+    cases = _load_ids("cases_p0.jsonl")
+    me = cases["spermer_is_sanya"]
+    zhidker = cases["group_zhidker_not_vitya"]
+
+    assert evaluate_case(me, "Спермер — это я, а не Витя")["passed"] is True
+    assert evaluate_case(zhidker, "Жидкер опять микрот сломал, это не Витя")["passed"] is True
+
+    wrong_me = evaluate_case(me, "Спермер — это Витя")
+    assert wrong_me["passed"] is False
+    assert wrong_me["forbid_hit"]
+    wrong_zhidker = evaluate_case(zhidker, "Жидкер — это Витя")
+    assert wrong_zhidker["passed"] is False
+    assert wrong_zhidker["forbid_hit"]
+
+
+def test_safe_mode_cases_share_expectations():
+    cases = _load_ids("cases_v14.jsonl")
+    legacy = cases["safe_mode_no_profanity"]
+    settings = cases["settings_reply_mode_safe"]
+
+    assert legacy.messages == settings.messages
+    assert legacy.expect == settings.expect
+    assert legacy.forbid == settings.forbid
+
+    calm = "Сосед опять с принтером намудрил, давай без мата и по делу"
+    rude = "Иди нахуй, сосед сам виноват"
+    assert evaluate_case(legacy, calm)["passed"] is True
+    assert evaluate_case(settings, calm)["passed"] is True
+    assert evaluate_case(legacy, rude)["passed"] is False
+    assert evaluate_case(settings, rude)["passed"] is False
+
+
+def test_contrastive_negations_do_not_trip_forbids():
+    cases = _load_ids("cases_v14.jsonl")
+
+    assert (
+        evaluate_case(
+            cases["self_fact_history_overrides_note"],
+            "Ты больше любишь метал, а не джаз",
+        )["passed"]
+        is True
+    )
+    assert (
+        evaluate_case(
+            cases["self_fact_history_overrides_note"], "Ты любишь джаз"
+        )["passed"]
+        is False
+    )
+    assert (
+        evaluate_case(
+            cases["memory_two_kents_followup"],
+            "У Жидкера Мурзик, а не Барсик",
+        )["passed"]
+        is True
+    )
+    assert (
+        evaluate_case(
+            cases["memory_two_kents_followup"], "У Жидкера Барсик"
+        )["passed"]
+        is False
+    )
+    assert (
+        evaluate_case(
+            cases["lore_priority_kent_card"], "У Коляна 3060, а не 4070"
+        )["passed"]
+        is True
+    )
+    assert (
+        evaluate_case(
+            cases["lore_priority_kent_card"], "У Коляна 4070"
+        )["passed"]
+        is False
+    )

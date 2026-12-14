@@ -107,7 +107,6 @@ async def handle_message(
             message.from_user.id,
             self_facts,
         )
-        should_respond = False
     background_blocked = not should_respond and (
         bool(self_facts) or suppress_background_reply(address_text)
     )
@@ -181,7 +180,7 @@ async def handle_message(
                 message.chat.id,
                 getattr(message.chat, "title", "") or "",
             )
-        await db.run(
+        saved = await db.run(
             Repository.save_message,
             message.chat.id,
             message.message_id,
@@ -191,6 +190,13 @@ async def handle_message(
             "user",
             raw_text,
         )
+        if saved is False:
+            logging.error(
+                "[%s] Сообщение %s не сохранено в историю",
+                message.chat.id,
+                message.message_id,
+            )
+            return
         if not self_facts:
             await db.run(Repository.analyze_chat_phrases, message.chat.id, raw_text)
         return

@@ -1304,7 +1304,7 @@ class Repository:
         user_name: str,
         role: str,
         content: str,
-    ):
+    ) -> bool:
         try:
             with self.connection as conn:
                 conn.execute(
@@ -1322,8 +1322,10 @@ class Repository:
                         content,
                     ),
                 )
+            return True
         except Exception as e:
             logging.error(f"Ошибка сохранения сообщения в SQLite: {e}")
+            return False
 
     def get_message(self, chat_id: int, message_id: int) -> Optional[sqlite3.Row]:
         try:

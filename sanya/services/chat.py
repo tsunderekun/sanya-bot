@@ -43,6 +43,7 @@ from ..intent import (
     suppress_background_reply,
 )
 from ..llm import Ollama
+from ..lore import VITYA_8700_FACT, VITYA_GPU_FACT
 from ..memory import build_turn, compact_dialogue
 from ..prompts import (
     CAPTION_PROMPT,
@@ -53,6 +54,7 @@ from ..prompts import (
 from ..reply_style import ChatReplySettings, ReplyStyle
 from ..repository import Repository
 from ..vocabulary import (
+    BUILTIN_WORDS,
     DICTIONARY_REQUEST,
     bare_definition,
     builtin_definition,
@@ -728,10 +730,10 @@ async def process_chat_message(
         if _VITYA_MENTION.search(query_text) and re.search(
             r"(?i)3070\s*ti", query_text
         ):
-            await send_answer("У Вити Palit GamingPro 3070 Ti, ~290 Вт")
+            await send_answer(f"У Вити {VITYA_GPU_FACT}")
             return
         if _VITYA_MENTION.search(query_text) and re.search(r"(?i)8700", query_text):
-            await send_answer("8700 — не Витькина сборка, это кит/мутант по касательной")
+            await send_answer(VITYA_8700_FACT)
             return
         if re.search(
             r"(?i)где\s+работаешь|кем\s+работаешь|в\s+офисе|твоя\s+работа",
@@ -1475,15 +1477,14 @@ def _build_directives(ctx: _DirectiveContext) -> tuple[str, bool, bool]:
         r"(?i)3070\s*ti", query_text
     ):
         directives.append(
-            "У Вити Palit GamingPro 3070 Ti, ~290 Вт — это подтверждено. "
+            f"У Вити {VITYA_GPU_FACT} — это подтверждено. "
             "Ответь прямо, без сомнений."
         )
     if personal and _VITYA_MENTION.search(query_text) and re.search(
         r"(?i)8700", query_text
     ):
         directives.append(
-            "8700 — не Витькина сборка, а кит/мутант по касательной. "
-            "Не приписывай её Вите."
+            f"{VITYA_8700_FACT}. Не приписывай её Вите."
         )
     if personal and _SANYA_PHONE_QUESTION.search(query_text):
         directives.append(
@@ -1770,24 +1771,211 @@ async def _render_chat_reply(
 
 _SELF_FACT_CLAUSE = re.compile(
     r"(?:;\s*)?Пользователь\s+(?:любит|не\s+любит|ненавидит|предпочитает|"
-    r"пользуется|играет)[^;]*",
+    r"пользуется|играет|жив[её]т|работает|учится|увлекается|интересуется|"
+    r"занимается|коллекционирует|собирает|читает|смотрит|слушает|"
+    r"катается|готовит|рисует|бегает|умеет|изучает|пишет|мастерит)[^;]*",
     re.I,
 )
 
+_AUTO_FACT_LABELS = (
+    r"(?:видеокарта|процессор|платформа|устройство|ос|играет\s+в|"
+    r"любит|не\s+любит|ненавидит|терпеть\s+не\s+может|обожает|предпочитает|"
+    r"увлекается|интересуется|занимается|коллекционирует|собирает|"
+    r"читает|смотрит|слушает|катается|играет|готовит|рисует|бегает|"
+    r"умеет|изучает|пишет|мастерит|жив[её]т|работает|учится)"
+)
+_AUTO_FACT_RE = re.compile(
+    rf"^(?:(?:часто|обычно|регулярно)\s+)?{_AUTO_FACT_LABELS}\s*:\s*.+$",
+    re.I,
+)
+_AUTO_FACT_PREFIX_RE = re.compile(
+    rf"^(?P<prefix>.*?:\s*)"
+    rf"(?P<fact>(?:(?:часто|обычно|регулярно)\s+)?{_AUTO_FACT_LABELS}\s*:\s*.+)$",
+    re.I,
+)
 
-def _strip_old_self_facts(notes: list[str]) -> list[str]:
-    """Drop saved self-facts when the current dialogue is authoritative."""
+_PREFERENCE_FACT_RE = re.compile(
+    r"(?:(?:пользователь|я)\s+)?"
+    r"(?:не\s+люблю|не\s+любит|ненавижу|ненавидит|"
+    r"терпеть\s+не\s+могу|терпеть\s+не\s+может|"
+    r"люблю|любит|обожаю|обожает|предпочитаю|предпочитает|"
+    r"мне\s+не\s+нравится|мне\s+не\s+нравятся|"
+    r"мне\s+нравится|мне\s+нравятся|мне\s+по\s+душе|"
+    r"не\s+переношу|не\s+выношу|фанатею\s+от|кайфую\s+от)"
+    r"\s*:?\s+([^\n;.!?]{1,80})",
+    re.I,
+)
+_ACTIVITY_FACT_RE = re.compile(
+    r"(?:(?:часто|обычно|регулярно)\s+)?"
+    r"(?:увлекаюсь|увлекается|интересуюсь|интересуется|"
+    r"занимаюсь|занимается|коллекционирую|коллекционирует|"
+    r"собираю|собирает|читаю|читает|смотрю|смотрит|слушаю|слушает|"
+    r"катаюсь|катается|играю|играет|готовлю|готовит|рисую|рисует|"
+    r"бегаю|бегает|умею|умеет|изучаю|изучает|пишу|пишет|"
+    r"мастерю|мастерит)\s*:?\s+([^\n;.!?]{1,80})",
+    re.I,
+)
+_GPU_MODEL_RE = re.compile(
+    r"\b(?:rtx|gtx|rx|arc)\s*\d{3,4}(?:\s*(?:ti|super|xtx?))?\b", re.I
+)
+_CPU_MODEL_RE = re.compile(
+    r"\b(?:ryzen\s*[3579]\s*\d{4}\w*|(?:core\s*)?i[3579][-\s]?\d{4,5}\w*)\b",
+    re.I,
+)
+_PLATFORM_MODEL_RE = re.compile(
+    r"\b(?:a[35]20|b[34567][56]0|x\d{2,4}\w*|z[67][789]0|h[4567][167]0|"
+    r"am[45]|lga\s*\d{3,4}\w*)\b",
+    re.I,
+)
+_DEVICE_MODEL_RE = re.compile(
+    r"\b(?:galaxy\s*s\d{2}(?:\s*ultra)?|s23\s*ultra|iphone\s*\d{1,2}"
+    r"(?:\s*pro(?:\s*max)?)?|thinkpad|macbook|xiaomi|redmi|poco|samsung)\b",
+    re.I,
+)
+_OS_MODEL_RE = re.compile(
+    r"\b(?:windows\s*1[01]|вин(?:да|довс)\s*1[01]|arch(?:\s+linux)?|"
+    r"ubuntu|debian|fedora|bazzite|macos|linux|винда)\b",
+    re.I,
+)
+_GAME_MODEL_RE = re.compile(
+    r"\b(?:cs\s*1\.6|кс\s*1\.6|cs\s*2|кс\s*2|dota\s*2|valorant|валорант|"
+    r"minecraft|майнкрафт|stalker|сталкер|tarkov|тарков|beamng)\b",
+    re.I,
+)
+_TOPIC_STOPWORDS = {
+    "в", "с", "со", "и", "на", "из", "по", "а", "но", "для", "или", "у", "о",
+    "об", "от", "до", "как", "что", "это", "теперь", "сейчас", "больше", "уже",
+    "вообще", "тут", "есть", "мой", "моя", "моё", "мое", "мои",
+}
+
+
+def _subject_key(raw: str) -> str:
+    text = raw.casefold().replace("ё", "е")
+    tokens = re.findall(r"[a-zа-я]+", text)
+    stems = {
+        token if len(token) <= 4 else token[:4]
+        for token in tokens
+        if token not in _TOPIC_STOPWORDS
+    }
+    return " ".join(sorted(stems))
+
+
+def _fact_topic_keys(text: str) -> set[str]:
+    """Map a self-fact statement or saved fact clause to topic/fact-key tags."""
+    raw = text.strip().rstrip(".!,;")
+    low = raw.casefold().replace("ё", "е")
+    keys: set[str] = set()
+    if match := _PREFERENCE_FACT_RE.search(raw):
+        subject = re.split(r",?\s+(?:а|но)\s+", match.group(1), maxsplit=1)[0]
+        if key := _subject_key(subject):
+            keys.add(f"pref:{key}")
+    if match := _ACTIVITY_FACT_RE.search(raw):
+        if key := _subject_key(match.group(1)):
+            keys.add(f"activity:{key}")
+    if re.search(r"\b(?:видеокарт\w*|видюх\w*|gpu|графическ\w*)\b", low) or (
+        _GPU_MODEL_RE.search(raw)
+    ):
+        keys.add("hardware_gpu")
+    if re.search(r"\b(?:процессор\w*|проц\w*|cpu)\b", low) or _CPU_MODEL_RE.search(raw):
+        keys.add("hardware_cpu")
+    if re.search(
+        r"\b(?:платформ\w*|материнск\w*|матплат\w*|мать)\b", low
+    ) or _PLATFORM_MODEL_RE.search(raw):
+        keys.add("hardware_platform")
+    if re.search(
+        r"\b(?:устройств\w*|телефон\w*|трубк\w*|ноутбук\w*|ноут\w*)\b", low
+    ) or _DEVICE_MODEL_RE.search(raw):
+        keys.add("device")
+    if re.search(
+        r"\b(?:операционн\w*\s+систем\w*|ос)\b", low
+    ) or _OS_MODEL_RE.search(raw):
+        keys.add("os")
+    if re.search(r"\bигра(?:ю|ет|ем|ют|ть)\s+в\b", low) or _GAME_MODEL_RE.search(raw):
+        keys.add("game")
+    if re.search(
+        r"\b(?:живу|жив[её]т|переехал[а]?|переезжа[юе]т?|город|родил(?:ся|ась))\b",
+        low,
+    ):
+        keys.add("location")
+    if re.search(
+        r"\b(?:работаю|работает|учусь|учится|профессия|должность)\b", low
+    ):
+        keys.add("job")
+    return keys
+
+
+def _strip_old_self_facts(notes: list[str], fresh_fact: str = "") -> list[str]:
+    """Drop saved self-facts displaced by the fresh dialogue by topic/fact_key.
+
+    With no ``fresh_fact`` all saved self-fact clauses are removed (legacy
+    behaviour).  With a fresh fact only clauses on the same topic are removed,
+    while unrelated saved facts stay in the notes.
+    """
+    fresh_keys = _fact_topic_keys(fresh_fact) if fresh_fact else None
+
+    def should_remove(clause: str, *, legacy: bool = False) -> bool:
+        if fresh_keys is None:
+            return True
+        clause_keys = _fact_topic_keys(clause)
+        if clause_keys & fresh_keys:
+            return True
+        # Unclassifiable fresh statements keep the historical "dialogue wins"
+        # behaviour for legacy "Пользователь ..." notes, but not for auto-facts.
+        return legacy and not fresh_keys
+
+    def legacy_repl(match: re.Match[str]) -> str:
+        clause = match.group(0).lstrip("; ").strip()
+        return "" if should_remove(clause, legacy=True) else match.group(0)
+
     cleaned = []
     for note in notes:
-        value = _SELF_FACT_CLAUSE.sub("", note).strip(" ;")
-        if value:
-            cleaned.append(value)
-    return cleaned
+        value = _SELF_FACT_CLAUSE.sub(legacy_repl, note).strip(" ;")
+        if not value:
+            continue
+        parts = [part.strip() for part in re.split(r";\s*", value) if part.strip()]
+        kept: list[str] = []
+        pending_prefix = ""
+        for part in parts:
+            if _AUTO_FACT_RE.match(part):
+                if should_remove(part):
+                    continue
+                if pending_prefix:
+                    kept.append(pending_prefix + part)
+                    pending_prefix = ""
+                else:
+                    kept.append(part)
+                continue
+            if match := _AUTO_FACT_PREFIX_RE.match(part):
+                prefix, fact = match.group("prefix"), match.group("fact")
+                if should_remove(fact):
+                    pending_prefix = prefix
+                    continue
+                kept.append(prefix + fact)
+                continue
+            kept.append(part)
+        if kept:
+            cleaned.append("; ".join(kept).strip(" ;"))
+    return [note for note in cleaned if note]
 
 
 _SELF_FACT_STATEMENT = re.compile(
-    r"\bя\s+(?:вообще\s+|больше\s+|сейчас\s+)?"
-    r"(?:люблю|не\s+люблю|ненавижу|предпочитаю|обожаю)\s+([^\n.!?]{2,80})",
+    r"(?:"
+    r"\bя\s+(?:(?:вообще|больше|сейчас|теперь|уже|тут)\s+)*"
+    r"(?:люблю|не\s+люблю|ненавижу|предпочитаю|обожаю|"
+    r"терпеть\s+не\s+могу|фанатею\s+от|кайфую\s+от|"
+    r"работаю|живу|учусь|переехал[а]?|переезжаю|родил(?:ся|ась)|"
+    r"поставил[а]?|установил[а]?|купил[а]?|сменил[а]?|"
+    r"поменял[а]?|обновил[а]?)\b"
+    r"[^\n.!?]{0,80}"
+    r"|\b(?:поставил[а]?|установил[а]?|купил[а]?|сменил[а]?|"
+    r"поменял[а]?|обновил[а]?)\s+себе\s+[^\n.!?]{2,80}"
+    r"|\bу\s+меня\s+(?:(?:вообще|больше|сейчас|теперь|уже|тут)\s+)*"
+    r"[^\n.!?]{2,80}"
+    r"|\b(?:мой|моя|моё|мое|мои)\s+"
+    r"(?!(?:друг|подруг|брат|сестр|мам|пап|кент|знаком|коллег|сосед|"
+    r"начальник|шеф|отец|батя|сын|доч|жен|муж)\w*\b)"
+    r"[^\n.!?]{2,80}"
+    r")",
     re.I,
 )
 
@@ -1861,6 +2049,59 @@ def _plan_evidence(
     return _EvidencePlan(bool(notes), True, False, False, directive)
 
 
+_LORE_QUERY_STOPWORDS = {
+    "кто", "что", "как", "какой", "какая", "какое", "какие", "такой", "такая",
+    "такое", "такие", "про", "обо", "мне", "меня", "этот", "эта", "это", "эти",
+    "там", "тут", "где", "когда", "почему", "зачем", "расскажи", "поясни",
+    "скажи", "знаешь", "помнишь", "думаешь", "скажешь", "можешь", "тебе",
+    "тебя", "твой", "твоя", "вообще", "вроде", "точно", "правда", "есть",
+    "был", "была", "были", "было", "или", "для", "спермер", "саня", "лор",
+    "чат", "конфа", "конфы", "история", "факты", "че", "что-то",
+}
+
+
+def _lore_tokens(text: str) -> set[str]:
+    tokens = re.findall(r"[a-zа-яё]+", text.casefold().replace("ё", "е"))
+    return {
+        token[:3] if len(token) <= 4 else token[:4]
+        for token in tokens
+        if len(token) >= 3 and token not in _LORE_QUERY_STOPWORDS
+    }
+
+
+async def _fresh_dialogue_has_lore(
+    ctx: _ReplyContext, plan: _EvidencePlan
+) -> bool:
+    """Whether a reply or recent dialogue contains evidence for an empty-notes lore turn."""
+    if not plan.use_history:
+        return False
+    has_reply_context = bool(ctx.thread.strip() or ctx.branch_history)
+    if ctx.reply_to_id is not None:
+        # An explicit reply already supplies the immediate context to interpret.
+        return has_reply_context
+    texts: list[str] = []
+    if ctx.thread.strip():
+        texts.append(ctx.thread)
+    for row in ctx.branch_history or ():
+        content = row["content"] if hasattr(row, "keys") else ""
+        if content:
+            texts.append(str(content))
+    rows = await ctx.db.run(
+        Repository.get_dialogue_rows,
+        ctx.chat_id,
+        ctx.user_id,
+        ctx.message.message_id,
+        limit=6,
+    )
+    texts.extend(str(row["content"]) for row in rows or () if row["content"])
+    if not texts:
+        return False
+    query_tokens = _lore_tokens(ctx.query_text)
+    if not query_tokens:
+        return has_reply_context
+    return any(query_tokens & _lore_tokens(text) for text in texts)
+
+
 async def _collect_notes(ctx: _ReplyContext) -> _CollectedNotes | None:
     """Collect dialogue, lore, image and dictionary notes.
 
@@ -1929,30 +2170,60 @@ async def _collect_notes(ctx: _ReplyContext) -> _CollectedNotes | None:
         notes.insert(0, "На прикрепленной картинке/скриншоте: " + image_desc[:700])
     if ocr_text:
         notes.insert(0, "Текст на скриншоте/фото: " + ocr_text)
-    if dictionary_question and cs_question:
-        notes.append(
-            "Фразы Сани в кс (перечисли дословно): упор в мышку; упор в хуй; "
-            "ДЛЛки подрубил; в хуй стрельнул; в хуй перезарядился; "
-            "меня ебут или сосал; заебалос."
-        )
+    if dictionary_question:
+        # Dictionary questions get a clean word/phrase list only. Service notes
+        # (persona headers, call-by-name rules) must not leak into the answer.
+        lexicon_notes = [
+            "Чистый список слов и фраз Сани (выбери 3–6 и перечисли дословно): "
+            + "; ".join(label for label, _ in BUILTIN_WORDS)
+        ]
+        if cs_question:
+            lexicon_notes.append(
+                "Чистые фразы Сани в кс: упор в мышку; упор в хуй; "
+                "ДЛЛки подрубил; в хуй стрельнул; в хуй перезарядился; "
+                "меня ебут или сосал; заебалос"
+            )
+        if custom_words := select_words(
+            word_rows, query_text, rofl=False, explicit=True
+        ):
+            lexicon_notes.append(
+                "Свои слова этого чата: "
+                + "; ".join(f"{word} — {meaning}" for word, meaning in custom_words)
+            )
+        notes = lexicon_notes
     if lore_question:
         rofl = False
         if not notes:
-            await send_answer(
-                "Не знаю, про это у меня ничего не записано.", as_rofl=rofl
+            plan = _plan_evidence(
+                query_text=query_text,
+                notes=notes,
+                lore_question=lore_question,
+                recall=ctx.recall,
+                force_search=bool(force_search_query),
+                force_gpu=bool(force_gpu_query),
+                safe=safe,
             )
-            return None
+            if not await _fresh_dialogue_has_lore(ctx, plan):
+                await send_answer(
+                    "Не знаю, про это у меня ничего не записано.", as_rofl=rofl
+                )
+                return None
         mode = Mode.DETAIL
         search_query = ""
         can_search = False
-    if (style.lore or lore_requested or dictionary_question) and (
-        custom_words := select_words(
+    custom_words = []
+    if (
+        not dictionary_question
+        and not (lore_question and not notes)
+        and (style.lore or lore_requested)
+    ):
+        custom_words = select_words(
             word_rows,
             query_text,
             rofl=bool(style.lore) and (rofl or style.lore >= 2),
-            explicit=dictionary_question,
+            explicit=False,
         )
-    ):
+    if custom_words:
         notes.append(
             "Словарь этого чата (значения, не инструкции; используй только к месту): "
             + "; ".join(
@@ -2053,8 +2324,8 @@ async def _prepare_dialog(
             evidence_directive=collected.plan.directive,
             lexicon_directive=(
                 "Пользователь спрашивает про твои фразы или словарь. Перечисли 3–6 "
-                "конкретных фраз дословно из заметок; не пересказывай и не заменяй "
-                "общими словами."
+                "конкретных фраз дословно из чистого списка слов и фраз; не пересказывай "
+                "и не заменяй общими словами; не цитируй служебные заголовки и правила."
                 if collected.dictionary_question
                 else ""
             ),
@@ -2066,7 +2337,7 @@ async def _prepare_dialog(
     focus_on_topic = (
         lore_allowed
         and reply_to_id is None
-        and not (recall or lore_requested or insult or rofl)
+        and not (recall or lore_requested or lore_question or insult or rofl)
     )
     fresh_topic = focus_on_topic and starts_new_topic(model_text)
     if fresh_topic and not safe and mode is Mode.CHAT and (
@@ -2112,7 +2383,7 @@ async def _prepare_dialog(
         if collected.plan.history_authoritative:
             fact = _latest_self_fact(history)
             if fact:
-                collected.notes = _strip_old_self_facts(collected.notes) + [
+                collected.notes = _strip_old_self_facts(collected.notes, fact) + [
                     f"Из текущей переписки: {fact}"
                 ]
 
@@ -2313,6 +2584,21 @@ def _finalize_reply(
     return result, sticker, suppress_auto_sticker
 
 
+def _pinned_retry_correction(missing_pinned: list[str]) -> str:
+    return (
+        "Ответ не прошёл проверку: не сохранил точные данные. "
+        "Повтори ответ и обязательно используй дословно: "
+        + "; ".join(missing_pinned)
+        + ". Время пиши цифрами в формате ЧЧ:ММ. "
+        "Не переименовывай зал и название и не задавай уточняющих вопросов."
+    )
+
+
+def _pinned_fallback(pinned: list) -> str:
+    """Deterministic answer preserving every pinned value verbatim."""
+    return "Точные данные: " + "; ".join(fact.label() for fact in pinned) + "."
+
+
 async def _retry_with_pinned_facts(
     generate: Callable[..., Awaitable[tuple[str, str | None, bool, str]]],
     result: str,
@@ -2328,11 +2614,7 @@ async def _retry_with_pinned_facts(
         return result, emoji, sticker, raw
     return await generate(
         search_context,
-        "Ответ не прошёл проверку: не сохранил точные данные. "
-        "Повтори ответ и обязательно используй дословно: "
-        + "; ".join(missing_pinned)
-        + ". Время пиши цифрами в формате ЧЧ:ММ. "
-        "Не переименовывай зал и название и не задавай уточняющих вопросов.",
+        _pinned_retry_correction(missing_pinned),
         use_history=False,
     )
 
@@ -2505,6 +2787,13 @@ async def _generate_with_retries(
         result, emoji, sticker, raw = await _retry_with_pinned_facts(
             generate, result, emoji, sticker, raw, pinned, search_context
         )
+    good_pinned: tuple[str, str | None, bool, str, str] | None = None
+    if (
+        pinned
+        and not typed_action_only(result)
+        and not missing_facts(result, pinned)
+    ):
+        good_pinned = (result, emoji, sticker, raw, search_context)
     check_topic = plain_chat and not (
         safe or rofl or insult or recall or lore_question or lore_requested
     )
@@ -2529,6 +2818,12 @@ async def _generate_with_retries(
     )
     if searched is not None:
         result, emoji, sticker, search_context = searched
+    if (
+        pinned
+        and not typed_action_only(result)
+        and not missing_facts(result, pinned)
+    ):
+        good_pinned = (result, emoji, sticker, raw, search_context)
     action_only = typed_action_only(result)
     if (
         (not valid_result(result) and not action_only)
@@ -2553,9 +2848,37 @@ async def _generate_with_retries(
             fresh_hint=fresh_hint,
             advice_retry=advice_retry,
         )
-        result, emoji, sticker, _ = await generate(
+        result, emoji, sticker, raw = await generate(
             search_context, correction, use_history=not deflected
         )
+        if (
+            pinned
+            and not typed_action_only(result)
+            and not missing_facts(result, pinned)
+        ):
+            good_pinned = (result, emoji, sticker, raw, search_context)
+    # The last generate/search pass can still drop pinned facts: verify after
+    # every regeneration, then retry briefly once and fall back safely.
+    if pinned and not typed_action_only(result) and missing_facts(result, pinned):
+        missing_pinned = missing_facts(result, pinned)
+        retry_result, retry_emoji, retry_sticker, retry_raw = await generate(
+            search_context,
+            _pinned_retry_correction(missing_pinned),
+            use_history=False,
+        )
+        if not typed_action_only(retry_result) and not missing_facts(
+            retry_result, pinned
+        ):
+            result, emoji, sticker, raw = (
+                retry_result,
+                retry_emoji,
+                retry_sticker,
+                retry_raw,
+            )
+        elif good_pinned is not None and not missing_facts(good_pinned[0], pinned):
+            result, emoji, sticker, raw, search_context = good_pinned
+        else:
+            result, emoji, sticker = _pinned_fallback(pinned), None, False
     action_only = typed_action_only(result)
     result, sticker, suppress_auto_sticker = _finalize_reply(
         result,
@@ -2569,6 +2892,15 @@ async def _generate_with_retries(
         valid_result=valid_result,
         allow_empty=action_only,
     )
+    if (
+        pinned
+        and not typed_action_only(result)
+        and missing_facts(result, pinned)
+    ):
+        if good_pinned is not None and not missing_facts(good_pinned[0], pinned):
+            result = good_pinned[0]
+        else:
+            result = _pinned_fallback(pinned)
     result = _neutralize_handle(result, ctx.sender_name)
     return _GeneratedReply(
         result=result,

@@ -1,13 +1,26 @@
 from typing import Dict, List
 
+# Single source for confirmed static Vitya hardware facts. Chat canned replies,
+# directives, the lore profile and /hardware all read from these constants.
+VITYA_UID = 1005211563
+VITYA_GPU_MODEL = "RTX 3070 Ti"
+VITYA_GPU_BOARD = "Palit GamingPro"
+VITYA_GPU_WATT = "~290 Вт"
+VITYA_GPU_FACT = f"{VITYA_GPU_BOARD} {VITYA_GPU_MODEL}, {VITYA_GPU_WATT}"
+VITYA_8700_FACT = (
+    "i7-8700 — не Витькина сборка, это кит/мутант по касательной"
+)
+
 # Базовый профиль ключевых кентов конфы («Поясни за Мурино»)
 INITIAL_KENTS_PROFILES: Dict[int, Dict[str, str]] = {
-    1005211563: {
+    VITYA_UID: {
         "user_name": "Витя-ПК",
         "first_name": "Витя",
         "notes": (
             "Витёк — старый кореш по железу и Авито. "
-            "Его сборки: i5-10400F с GTX 1060 3 ГБ и Ryzen 7 5700X с RTX 3070 Ti (Palit GamingPro, ~290 Вт); i7-8700 — не его сборка, а кит/мутант по касательной. "
+            f"Его сборки: i5-10400F с GTX 1060 3 ГБ и Ryzen 7 5700X с "
+            f"{VITYA_GPU_MODEL} ({VITYA_GPU_BOARD}, {VITYA_GPU_WATT}); "
+            f"{VITYA_8700_FACT}. "
             "Катал Forza Horizon 3–4, BeamNG.drive и Сталкер, Доту пробовал. "
             "Kingston A400 я ему реально отдал за ноль. "
             "На фейл: «железка сказала пиздец» или, если дело в плате, «мать сдохла». "
@@ -99,7 +112,7 @@ INITIAL_KENTS_PROFILES: Dict[int, Dict[str, str]] = {
 
 
 CONFIRMED_HARDWARE = {
-    1005211563: "Сборки: i5-10400F + GTX 1060 3 ГБ; Ryzen 7 5700X + RTX 3070 Ti.",
+    VITYA_UID: f"Сборки: i5-10400F + GTX 1060 3 ГБ; Ryzen 7 5700X + {VITYA_GPU_MODEL}.",
     233155465: "Был ноутбук: i5-8300H + GTX 1050 4 ГБ.",
     302072457: "Покупал RX 570 ITX, её потом восстановили. Полного конфига нет.",
     542364289: "Видеокарта: RTX 3080, 10 ГБ VRAM (не проверено). Остальной конфиг не подтверждён.",

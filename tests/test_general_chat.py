@@ -701,6 +701,209 @@ class ChatContextTests(unittest.IsolatedAsyncioTestCase):
                 self.assertNotIn("тебе 26", system_prompt)
                 self.assertIn("def inventory", send.await_args.args[3])
 
+    async def test_dictionary_question_uses_clean_lexicon_without_service_notes(self):
+        with tempfile.TemporaryDirectory() as root:
+            async with Database(Path(root) / "dict.db") as db:
+                await db.run(Repository.update_user_profile, 42, "kent", "Кент")
+                await db.run(
+                    Repository.add_chat_word, 42, "багет", "тестовое слово"
+                )
+                bot = SimpleNamespace(
+                    get_me=AsyncMock(
+                        return_value=SimpleNamespace(id=9, username="ponyeb228_bot")
+                    )
+                )
+                llm = SimpleNamespace(
+                    generate=AsyncMock(return_value="Слойпер, галька, жодик")
+                )
+                message = SimpleNamespace(
+                    chat=SimpleNamespace(id=42, type="private"),
+                    message_id=1,
+                    from_user=SimpleNamespace(
+                        id=42, username="kent", first_name="Кент"
+                    ),
+                    text="Какие у тебя фразы?",
+                    caption=None,
+                    photo=None,
+                    sticker=None,
+                    reply_to_message=None,
+                )
+                with (
+                    patch("sanya.services.chat.keep_typing", AsyncMock()),
+                    patch(
+                        "sanya.services.chat.send_burst_messages",
+                        AsyncMock(return_value=[2]),
+                    ) as send,
+                ):
+                    await process_chat_message(message, bot, db=db, llm=llm)
+                call = llm.generate.await_args_list[0]
+                prompt_text = call.kwargs["system_prompt"] + "\n" + "\n".join(
+                    turn["content"] for turn in call.args[0]
+                )
+                self.assertNotIn("Лор о собеседнике", prompt_text)
+                self.assertNotIn("Зови по имени", prompt_text)
+                self.assertNotIn("из заметок", call.kwargs["system_prompt"])
+                self.assertIn("слойпер", prompt_text)
+                self.assertIn("багет", prompt_text)
+                sent = send.await_args.args[3]
+                self.assertNotIn("Лор о собеседнике", sent)
+                self.assertNotIn("Зови по имени", sent)
+
+    async def test_pinned_facts_survive_final_search_regeneration(self):
+        from sanya.services.announcement_facts import Fact, missing_facts
+
+        initial = "Не знаю точно. Сбор в 18:30, зал 2, название «Летний движ»."
+        llm = SimpleNamespace(
+            generate=AsyncMock(
+                side_effect=[
+                    initial,
+                    "Объявление готово, приходите в указанное время.",
+                    "Ждём вас, всё как договаривались.",
+                ]
+            )
+        )
+        pinned = [
+            Fact("time", "18:30"),
+            Fact("hall", "2"),
+            Fact("title", "Летний движ"),
+        ]
+        with tempfile.TemporaryDirectory() as root:
+            async with Database(Path(root) / "pinned.db") as db:
+                bot = SimpleNamespace(
+                    get_me=AsyncMock(
+                        return_value=SimpleNamespace(id=9, username="ponyeb228_bot")
+                    )
+                )
+                message = SimpleNamespace(
+                    chat=SimpleNamespace(id=1, type="private"),
+                    message_id=1,
+                    from_user=SimpleNamespace(
+                        id=42, username="kent", first_name="Кент"
+                    ),
+                    text=(
+                        "Напиши объявление: сбор в 18:30, зал 2, "
+                        "название «Летний движ». Норм?"
+                    ),
+                    caption=None,
+                    photo=None,
+                    sticker=None,
+                    reply_to_message=None,
+                )
+                with (
+                    patch("sanya.services.chat.ENABLE_WEB_SEARCH", True),
+                    patch("sanya.services.chat.keep_typing", AsyncMock()),
+                    patch(
+                        "sanya.services.chat.send_burst_messages",
+                        AsyncMock(return_value=[2]),
+                    ) as send,
+                    patch(
+                        "sanya.services.chat.lookup_snippets",
+                        AsyncMock(return_value="Сниппет про сборы"),
+                    ),
+                ):
+                    await process_chat_message(
+                        message,
+                        bot,
+                        force_generation=(Mode.DETAIL, message.text),
+                        db=db,
+                        llm=llm,
+                    )
+                self.assertEqual(llm.generate.await_count, 3)
+                self.assertEqual(missing_facts(send.await_args.args[3], pinned), [])
+
+    async def test_pinned_facts_have_deterministic_fallback_when_all_retries_drop_them(self):
+        from sanya.services.announcement_facts import Fact, missing_facts
+
+        pinned = [
+            Fact("time", "18:30"),
+            Fact("hall", "2"),
+            Fact("title", "Летний движ"),
+        ]
+        llm = SimpleNamespace(
+            generate=AsyncMock(
+                side_effect=[
+                    "Объявление готово, приходите.",
+                    "Ждём вас.",
+                    "До встречи.",
+                ]
+            )
+        )
+        with tempfile.TemporaryDirectory() as root:
+            async with Database(Path(root) / "pinned-fallback.db") as db:
+                bot = SimpleNamespace(
+                    get_me=AsyncMock(
+                        return_value=SimpleNamespace(id=9, username="ponyeb228_bot")
+                    )
+                )
+                message = SimpleNamespace(
+                    chat=SimpleNamespace(id=1, type="private"),
+                    message_id=1,
+                    from_user=SimpleNamespace(
+                        id=42, username="kent", first_name="Кент"
+                    ),
+                    text=(
+                        "Напиши объявление: сбор в 18:30, зал 2, "
+                        "название «Летний движ»."
+                    ),
+                    caption=None,
+                    photo=None,
+                    sticker=None,
+                    reply_to_message=None,
+                )
+                with (
+                    patch("sanya.services.chat.keep_typing", AsyncMock()),
+                    patch(
+                        "sanya.services.chat.send_burst_messages",
+                        AsyncMock(return_value=[2]),
+                    ) as send,
+                ):
+                    await process_chat_message(
+                        message,
+                        bot,
+                        force_generation=(Mode.DETAIL, message.text),
+                        db=db,
+                        llm=llm,
+                    )
+                sent = send.await_args.args[3]
+                self.assertEqual(missing_facts(sent, pinned), [])
+                self.assertIn("18:30", sent)
+                self.assertIn("зал", sent)
+                self.assertIn("Летний движ", sent)
+
+    async def test_vitya_canned_answer_uses_lore_constant(self):
+        from sanya.lore import VITYA_GPU_FACT
+
+        with tempfile.TemporaryDirectory() as root:
+            async with Database(Path(root) / "vitya.db") as db:
+                bot = SimpleNamespace(
+                    get_me=AsyncMock(
+                        return_value=SimpleNamespace(id=9, username="ponyeb228_bot")
+                    )
+                )
+                llm = SimpleNamespace(generate=AsyncMock())
+                message = SimpleNamespace(
+                    chat=SimpleNamespace(id=1, type="private"),
+                    message_id=1,
+                    from_user=SimpleNamespace(
+                        id=42, username="kent", first_name="Кент"
+                    ),
+                    text="Витя и 3070 ti",
+                    caption=None,
+                    photo=None,
+                    sticker=None,
+                    reply_to_message=None,
+                )
+                with (
+                    patch("sanya.services.chat.keep_typing", AsyncMock()),
+                    patch(
+                        "sanya.services.chat.send_burst_messages",
+                        AsyncMock(return_value=[2]),
+                    ) as send,
+                ):
+                    await process_chat_message(message, bot, db=db, llm=llm)
+                llm.generate.assert_not_awaited()
+                self.assertEqual(send.await_args.args[3], f"У Вити {VITYA_GPU_FACT}")
+
     async def test_lore_question_in_reply_keeps_thread_context(self):
         with tempfile.TemporaryDirectory() as root:
             async with Database(Path(root) / "lore.db") as db:

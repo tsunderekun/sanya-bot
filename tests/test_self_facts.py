@@ -10,6 +10,11 @@ from sanya.database import Database
 from sanya.handlers.chat import handle_message
 from sanya.observations import extract_self_facts, message_self_facts
 from sanya.repository import Repository
+from sanya.services.chat import (
+    _latest_self_fact,
+    _strip_old_self_facts,
+    process_chat_message,
+)
 from sanya.services.dialogue_notes import _collect
 from sanya.services.queue import EnqueueResult
 
@@ -79,7 +84,106 @@ class SelfFactParserTests(unittest.TestCase):
             )
 
 
+class SelfFactFreshnessTests(unittest.TestCase):
+    def test_latest_self_fact_covers_hardware_preferences_place_and_job(self):
+        samples = {
+            "я не люблю кофе": "не люблю кофе",
+            "У меня теперь RTX 4080": "RTX 4080",
+            "Мой телефон теперь Xiaomi": "Xiaomi",
+            "Я живу в Питере": "Питере",
+            "Я работаю электриком": "электриком",
+        }
+        for text, expected in samples.items():
+            with self.subTest(text=text):
+                self.assertIn(
+                    expected,
+                    _latest_self_fact([{"role": "user", "content": text}]),
+                )
+        history = [
+            {"role": "user", "content": "У меня RTX 3070"},
+            {"role": "assistant", "content": "Норм карта"},
+            {"role": "user", "content": "У меня теперь RTX 4080"},
+        ]
+        self.assertIn("RTX 4080", _latest_self_fact(history))
+
+    def test_strip_old_auto_fact_by_topic_keeps_unrelated_facts(self):
+        notes = [
+            "Лор о собеседнике: Кент (@kent). Это не Саня: Саня — ты. "
+            "Зови по имени, без подхалимажа.",
+            "Со слов собеседника в этом чате (при расхождении верь ручному лору): "
+            "Видеокарта: RTX 3070; Любит: кофе",
+            "Лор о собеседнике: Eval (@eval_user); Пользователь любит джаз.",
+        ]
+        gpu = " ".join(_strip_old_self_facts(notes, "у меня теперь RTX 4080"))
+        self.assertNotIn("RTX 3070", gpu)
+        self.assertIn("Любит: кофе", gpu)
+        self.assertIn("Пользователь любит джаз", gpu)
+        coffee = " ".join(_strip_old_self_facts(notes, "я не люблю кофе"))
+        self.assertNotIn("Любит: кофе", coffee)
+        self.assertIn("Видеокарта: RTX 3070", coffee)
+        self.assertIn("Пользователь любит джаз", coffee)
+        place = " ".join(
+            _strip_old_self_facts(
+                ["Лор о собеседнике: Пользователь живёт в Москве."],
+                "я живу в Питере",
+            )
+        )
+        self.assertNotIn("Москве", place)
+
+
 class SelfFactIntegrationTests(unittest.IsolatedAsyncioTestCase):
+    async def test_fresh_dialogue_overrides_saved_auto_fact(self):
+        root = Path(self.enterContext(tempfile.TemporaryDirectory()))
+        async with Database(root / "memory.db") as db:
+            await db.run(
+                Repository.record_self_facts,
+                -1001,
+                42,
+                extract_self_facts("У меня RTX 3070"),
+            )
+            await db.run(
+                Repository.save_message,
+                -1001,
+                1,
+                None,
+                42,
+                "kent",
+                "user",
+                "У меня теперь RTX 4080",
+            )
+            bot = SimpleNamespace(
+                get_me=AsyncMock(
+                    return_value=SimpleNamespace(id=99, username="test_bot")
+                )
+            )
+            llm = SimpleNamespace(generate=AsyncMock(return_value="У тебя RTX 4080"))
+            message = SimpleNamespace(
+                chat=SimpleNamespace(id=-1001, type="supergroup"),
+                message_id=2,
+                from_user=SimpleNamespace(
+                    id=42, username="kent", first_name="Кент"
+                ),
+                text="Спермер, что у меня за видеокарта?",
+                caption=None,
+                photo=None,
+                sticker=None,
+                reply_to_message=None,
+            )
+            with (
+                patch("sanya.services.chat.keep_typing", AsyncMock()),
+                patch(
+                    "sanya.services.chat.send_burst_messages",
+                    AsyncMock(return_value=[3]),
+                ),
+                patch("sanya.services.chat.lookup_snippets", AsyncMock()),
+            ):
+                await process_chat_message(message, bot, db=db, llm=llm)
+            prompt = "\n".join(
+                turn["content"] for turn in llm.generate.await_args.args[0]
+            )
+            self.assertIn("RTX 4080", prompt)
+            self.assertNotIn("RTX 3070", prompt)
+
     async def test_new_member_is_learned_quietly_and_only_in_the_group(self):
         root = Path(self.enterContext(tempfile.TemporaryDirectory()))
         async with Database(root / "memory.db") as db:
@@ -114,7 +218,8 @@ class SelfFactIntegrationTests(unittest.IsolatedAsyncioTestCase):
                 )
                 await handle_message(message, bot, db, requests)
                 react.assert_not_awaited()
-                requests.enqueue.assert_not_awaited()
+                requests.enqueue.assert_awaited_once()
+                requests.enqueue.reset_mock()
                 message.chat = SimpleNamespace(id=user_id, type=ChatType.PRIVATE)
                 message.reply_to_message = None
                 message.text = "У меня RTX 4080"

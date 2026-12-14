@@ -352,6 +352,32 @@ class FixtureHelperTests(unittest.TestCase):
         self.assertEqual(empty.urls, ())
         self.assertEqual(runner._search_evidence(None).urls, ())
 
+    def test_reply_to_message_resolves_user_and_bot_turns(self):
+        case = make_case(
+            messages=(
+                "Спермер, какая карта у Коляна?",
+                {"role": "assistant", "content": "У Коляна RTX 3060"},
+                "А точно?",
+            ),
+            reply_to=2,
+        )
+
+        target = runner._reply_to_message(case, runner.PRIVATE_CHAT_ID)
+
+        self.assertEqual(target.message_id, 2)
+        self.assertEqual(target.text, "У Коляна RTX 3060")
+        self.assertEqual(target.from_user.id, runner.BOT_ID)
+
+        user_target = runner._reply_to_message(
+            make_case(messages=("вопрос", "уточнение"), reply_to=1),
+            runner.PRIVATE_CHAT_ID,
+        )
+        self.assertEqual(user_target.message_id, 1)
+        self.assertEqual(user_target.text, "вопрос")
+        self.assertEqual(user_target.from_user.id, runner.AUTHOR_ID)
+
+        self.assertIsNone(runner._reply_to_message(make_case(), runner.PRIVATE_CHAT_ID))
+
 
 class BuildBotTests(unittest.IsolatedAsyncioTestCase):
     async def test_bot_has_awaitable_photo_and_download_mocks(self):
@@ -381,6 +407,58 @@ class RunCaseTests(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(result["quality"], PASSED)
         self.assertEqual(len(result["llm_calls"]), 1)
         self.assertIn("первый вопрос", str(llm.requests[0]["messages"]))
+
+    async def test_assistant_turns_keep_assistant_role_in_history(self):
+        case = make_case(
+            messages=(
+                "Спермер, у меня монитор LG 27GP850.",
+                {"role": "assistant", "content": "Норм монитор, у меня трубка битая"},
+                {"role": "user", "content": "Спермер, напомни, какой у меня монитор?"},
+            )
+        )
+        llm = FakeLLM(["LG 27GP850"])
+
+        with patch.object(runner, "_evaluate_case", return_value=dict(PASSED)):
+            result = await run_case(case, RunConfig(), 42, llm=llm)
+
+        self.assertEqual(result["status"], "ok")
+        history = llm.requests[0]["messages"]
+        self.assertIn(
+            {"role": "assistant", "content": "Норм монитор, у меня трубка битая"},
+            history,
+        )
+        self.assertNotIn(
+            {"role": "user", "content": "Норм монитор, у меня трубка битая"},
+            history,
+        )
+        self.assertTrue(
+            any(
+                turn["role"] == "user" and "LG 27GP850" in turn["content"]
+                for turn in history
+            )
+        )
+
+    async def test_reply_to_assistant_builds_reply_thread_context(self):
+        case = make_case(
+            messages=(
+                "Спермер, какая карта у Коляна?",
+                {"role": "assistant", "content": "У Коляна RTX 3060"},
+                "А точно?",
+            ),
+            reply_to=2,
+        )
+        llm = FakeLLM(["Да, точно, 3060"])
+
+        with patch.object(runner, "_evaluate_case", return_value=dict(PASSED)):
+            result = await run_case(case, RunConfig(), 42, llm=llm)
+
+        self.assertEqual(result["status"], "ok")
+        joined = "\n".join(
+            turn["content"] for turn in llm.requests[0]["messages"]
+        )
+        self.assertIn("Контекст реплая", joined)
+        self.assertIn("какая карта у Коляна", joined)
+        self.assertIn("У Коляна RTX 3060", joined)
 
     async def test_author_notes_reach_the_model(self):
         case = make_case(

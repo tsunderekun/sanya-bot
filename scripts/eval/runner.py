@@ -275,8 +275,25 @@ def _chat_id(case: Case) -> int:
     return SUPERGROUP_CHAT_ID
 
 
+def _message_role(message: Any) -> str:
+    """Roles in fixtures: plain strings are user turns."""
+    if isinstance(message, dict):
+        role = message.get("role")
+        if isinstance(role, str) and role:
+            return role
+    return "user"
+
+
+def _message_text(message: Any) -> str:
+    """Text of a fixture turn, whether a string or {role, content} object."""
+    if isinstance(message, dict):
+        content = message.get("content")
+        return content if isinstance(content, str) else ""
+    return message if isinstance(message, str) else ""
+
+
 def _incoming_text(case: Case) -> str:
-    text = case.messages[-1] if case.messages else ""
+    text = _message_text(case.messages[-1]) if case.messages else ""
     # A command is dispatched by name, not parsed out of chat text, so the
     # message stays byte-for-byte what the case wrote: no group mention.
     if getattr(case, "command", None):
@@ -309,7 +326,55 @@ def _author(case: Case) -> tuple[str, str]:
     )
 
 
-def _build_message(case: Case, chat_id: int) -> SimpleNamespace:
+def _reply_to_message(case: Case, chat_id: int) -> SimpleNamespace | None:
+    """Build Telegram ``reply_to_message`` for ``case.reply_to`` (1-based)."""
+    reply_to = getattr(case, "reply_to", None)
+    if reply_to is None:
+        return None
+    messages = list(getattr(case, "messages", ()) or ())
+    if (
+        isinstance(reply_to, bool)
+        or not isinstance(reply_to, int)
+        or not 1 <= reply_to < len(messages)
+    ):
+        raise ValueError(
+            f"reply_to must point to an earlier message index: {reply_to!r}"
+        )
+    item = messages[reply_to - 1]
+    role = _message_role(item)
+    chat_type = getattr(case, "chat_type", "private")
+    if role == "assistant":
+        from_user = SimpleNamespace(
+            id=BOT_ID,
+            username=BOT_USERNAME,
+            first_name="Саня",
+            is_bot=True,
+        )
+    else:
+        username, first_name = _author(case)
+        from_user = SimpleNamespace(
+            id=AUTHOR_ID,
+            username=username,
+            first_name=first_name,
+            is_bot=False,
+        )
+    return SimpleNamespace(
+        message_id=reply_to,
+        from_user=from_user,
+        chat=SimpleNamespace(id=chat_id, type=chat_type, title="Eval chat"),
+        text=_message_text(item),
+        caption=None,
+        photo=None,
+        sticker=None,
+        sender_chat=None,
+    )
+
+
+def _build_message(
+    case: Case,
+    chat_id: int,
+    reply_to_message: SimpleNamespace | None = None,
+) -> SimpleNamespace:
     chat_type = getattr(case, "chat_type", "private")
     username, first_name = _author(case)
     setup = dict(case.setup or {})
@@ -331,7 +396,7 @@ def _build_message(case: Case, chat_id: int) -> SimpleNamespace:
         caption=None,
         photo=photo,
         sticker=None,
-        reply_to_message=None,
+        reply_to_message=reply_to_message,
         sender_chat=None,
         reply=AsyncMock(),
         answer=AsyncMock(),
@@ -396,18 +461,46 @@ async def _seed(db: Database, case: Case, chat_id: int) -> None:
     if not await db.run(Repository.get_all_kents):
         await db.run(Repository.restore_initial_kents)
 
-    reply_to = None
-    for index, text in enumerate(case.messages[:-1], start=1):
-        await db.run(
-            Repository.save_message,
-            chat_id,
-            index,
-            reply_to,
-            AUTHOR_ID,
-            username,
-            "user",
-            text,
-        )
+    last_user_id: int | None = None
+    for index, item in enumerate(case.messages[:-1], start=1):
+        role = _message_role(item)
+        text = _message_text(item)
+        if role == "assistant":
+            if last_user_id is None:
+                await db.run(
+                    Repository.save_message,
+                    chat_id,
+                    index,
+                    None,
+                    BOT_ID,
+                    "Саня Пониёб",
+                    "assistant",
+                    text,
+                )
+            else:
+                # Same shape as a real bot answer: scoped_answer=1 and a link
+                # to the user question, so get_dialogue_rows returns it with
+                # role="assistant".
+                await db.run(
+                    Repository.save_chat_answer,
+                    chat_id,
+                    [index],
+                    last_user_id,
+                    BOT_ID,
+                    text,
+                )
+        else:
+            await db.run(
+                Repository.save_message,
+                chat_id,
+                index,
+                None,
+                AUTHOR_ID,
+                username,
+                "user",
+                text,
+            )
+            last_user_id = index
 
 
 class FakeRequestQueue:
@@ -747,7 +840,9 @@ async def run_case(
         with tempfile.TemporaryDirectory(prefix="sanya-eval-") as root:
             async with Database(Path(root) / "eval.db") as db:
                 await _seed(db, case, chat_id)
-                message = _build_message(case, chat_id)
+                message = _build_message(
+                    case, chat_id, _reply_to_message(case, chat_id)
+                )
                 bot = _build_bot(photo=photo)
                 command = getattr(case, "command", None)
                 pipeline_patches = _patched_pipeline(

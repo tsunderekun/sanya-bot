@@ -85,6 +85,7 @@ class RequestQueue:
             return EnqueueResult.FULL
         uid = message.from_user.id
         now = monotonic()
+        self._prune_last_requests(now)
         # A confirmation resumes an already rate-limited request.
         limited = uid not in ADMIN_IDS and not (
             kwargs.get("is_proactive") or kwargs.get("booru_confirmed")
@@ -113,6 +114,15 @@ class RequestQueue:
         if limited:
             self._last_request[uid] = now
         return EnqueueResult.ACCEPTED
+
+    def _prune_last_requests(self, now: float) -> None:
+        """Forget cooldown timestamps well past the cooldown window."""
+        if not self._last_request:
+            return
+        cutoff = now - USER_COOLDOWN_SECONDS * 2
+        for uid, last in list(self._last_request.items()):
+            if last <= cutoff:
+                del self._last_request[uid]
 
     def _remember_queued(self, message: Message, now: float) -> None:
         """Keep recent accepted message ids so the middleware can leave them pending."""
