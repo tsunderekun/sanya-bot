@@ -276,6 +276,31 @@ python -m scripts.eval.cli coverage --cases scripts/eval/cases_v14.jsonl \
 - нет кейсов: prompt × supergroup
 ```
 
+## Корпус ошибок
+
+`collect_failures` собирает обезличенный корпус упавших кейсов из одного или
+нескольких JSON-отчётов `scripts.eval.cli run` и `scripts.finetune.eval_lfm3`:
+
+```bash
+python -m scripts.eval.collect_failures artifacts/eval/run.json
+python -m scripts.eval.collect_failures run.json lfm.json \
+  --format md --model sanya-llmfan46-heretic:q4 --reason missed_fact \
+  --limit 20 --out artifacts/eval/failures.md
+```
+
+Формат по умолчанию — JSONL (`--format md` даёт markdown-таблицу); поля
+записи: `case_id`, `dataset` (только имя датасета из `manifest`, без путей),
+`model` (из кейса/`manifest`), `seed`, `status`, `category` (префикс `id`
+или эвристика по ключевым словам), `reason` (`error`, `timeout`, `empty`,
+`forbidden` по `forbid_hit`, `missed_fact` по `expect_failed`, `length`) и
+`answer_excerpt` (до 200 символов, пробелы схлопнуты). Служебные поля вроде
+`dataset_path`, `base_url` и текста ошибок в корпус не попадают.
+
+Сводка по причинам и категориям всегда печатается в stderr; с `--summary`
+она дополнительно выводится в stdout, если корпус пишется в `--out`.
+Фильтры: `--model`, `--reason`, `--limit`. Отсутствующий файл, битый JSON
+или JSON без списка `cases` дают ошибку и код возврата 1.
+
 ## Ограничения MVP
 
 - Кейсы идут последовательно: `random.seed` глобальный, параллелить нельзя.

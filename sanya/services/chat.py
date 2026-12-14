@@ -498,6 +498,18 @@ async def process_chat_message(
         )
     if is_reply_to_bot and not force_search_query:
         thread = ""
+        if branch_history:
+            # Keep the earlier turns of the same dialogue: a reply to the bot's
+            # latest answer must not erase the preceding context.
+            branch_start = min(row["message_id"] for row in branch_history)
+            earlier = await db.run(
+                Repository.get_dialogue_rows,
+                chat_id,
+                user_id,
+                branch_start,
+            )
+            if earlier:
+                branch_history = [*earlier, *branch_history]
         if branch_history and branch_history[-1]["role"] == "assistant":
             answer = branch_history.pop()
             if (

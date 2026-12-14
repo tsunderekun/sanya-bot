@@ -362,3 +362,54 @@ class DialogueContextTests(unittest.IsolatedAsyncioTestCase):
             )
             self.assertEqual(await llm.summarize_dialogue(turns), "")
             self.assertEqual(await llm.summarize_dialogue(turns), "")
+
+    async def test_reply_to_bot_keeps_earlier_turns_of_same_dialogue(self):
+        await self.user_turn(-100, 1, 42, "Кунецка, ты бота перезапускал?")
+        await self.answer(-100, [2], 1, "Не я, Саня сам по себе")
+        await self.user_turn(-100, 3, 42, "Саня, а ты чё молчишь?")
+        await self.answer(-100, [4], 3, "Я тут, просто думал, что вопрос не ко мне")
+        await self.user_turn(-100, 5, 42, "Так ты перезапускал или нет?")
+        await self.answer(-100, [6], 5, "Не перезапускал, я в тот момент молчал")
+        await self.user_turn(-100, 7, 43, "Посторонний разговор про RX 570")
+        await self.user_turn(-101, 1, 42, "Другая конфа про трамваи")
+        bot_user = SimpleNamespace(id=99, username="ponyeb228_bot")
+        message = SimpleNamespace(
+            chat=SimpleNamespace(id=-100, type="supergroup"),
+            message_id=8,
+            from_user=SimpleNamespace(id=42, username="tester"),
+            text="А кто тогда?",
+            caption=None,
+            photo=None,
+            sticker=None,
+            reply_to_message=SimpleNamespace(
+                message_id=6,
+                from_user=bot_user,
+                text="Не перезапускал, я в тот момент молчал",
+                photo=None,
+                sticker=None,
+            ),
+        )
+        bot = SimpleNamespace(get_me=AsyncMock(return_value=bot_user))
+        llm = SimpleNamespace(generate=AsyncMock(return_value="Не знаю, хз"))
+        with (
+            patch("sanya.services.chat.keep_typing", AsyncMock()),
+            patch(
+                "sanya.services.chat.send_burst_messages", AsyncMock(return_value=[9])
+            ) as send,
+        ):
+            await process_chat_message(message, bot, db=self.db, llm=llm)
+        turns = llm.generate.await_args.args[0]
+        contents = "\n".join(turn["content"] for turn in turns)
+        self.assertEqual(
+            [turn["role"] for turn in turns],
+            ["user", "assistant", "user", "assistant", "user"],
+        )
+        self.assertIn("бота перезапускал", contents)
+        self.assertIn("Не я, Саня сам по себе", contents)
+        self.assertIn("вопрос не ко мне", contents)
+        self.assertIn("Исходный вопрос: Так ты перезапускал или нет?", contents)
+        self.assertIn("Ответ Сани: Не перезапускал", contents)
+        self.assertTrue(contents.endswith("[tester]: А кто тогда?"))
+        self.assertNotIn("RX 570", contents)
+        self.assertNotIn("трамваи", contents)
+        self.assertEqual(send.await_args.args[3], "Не знаю, хз")

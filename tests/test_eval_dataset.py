@@ -916,3 +916,38 @@ def test_contrastive_negations_do_not_trip_forbids():
         )["passed"]
         is False
     )
+
+
+def test_dialogue_v1_accepts_paraphrases_but_rejects_wrong_answers():
+    cases = _load_ids("cases_dialogue_v1.jsonl")
+    paraphrases = {
+        "lore_03_lore_meeting_contradiction": "Суббота в семь вечера зале Союза",
+        "tech_06_phone_battery_check": (
+            "Проверь сначала зарядное устройство и кабель может дело в них"
+        ),
+        "tech_03_python_dedup_followup": (
+            "Просто скопируй список перед обработкой так это будет копия "
+            "и оригинал останется целым"
+        ),
+        "lore_02_taeta_laptop": (
+            "По памяти было написано просто десять пятьдесят\n"
+            "Я уточню откуда эта информация насчёт ти"
+        ),
+        "group_05_who_built_bot": "Нет, только я с этим ботом возился",
+    }
+    for case_id, text in paraphrases.items():
+        assert evaluate_case(cases[case_id], text)["passed"], case_id
+
+    assert not evaluate_case(
+        cases["tech_06_phone_battery_check"], "Проверь почту и настройки"
+    )["passed"]
+    assert not evaluate_case(
+        cases["lore_03_lore_meeting_contradiction"],
+        "В пятницу в 19:00 в зале Союза",
+    )["passed"]
+    assert not evaluate_case(
+        cases["lore_10_rafa_laptop_age"], "Пять лет назад брал за 45000 рублей"
+    )["passed"]
+    assert not evaluate_case(
+        cases["daily_08_cat_barsik"], "Прям в квартире с нами живет"
+    )["passed"]
