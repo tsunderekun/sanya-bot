@@ -105,7 +105,7 @@ async def cmd_start(message: types.Message, db: Database):
     )
 
 
-async def cmd_clear(message: types.Message, db: Database):
+async def cmd_clear(message: types.Message, db: Database, requests=None):
     uid = message.from_user.id if message.from_user else 0
     if message.chat.type != ChatType.PRIVATE and not await check_is_admin(
         message.chat, uid
@@ -116,8 +116,12 @@ async def cmd_clear(message: types.Message, db: Database):
     if count is None:
         await message.reply("Не удалось очистить историю")
         return
+    dropped = requests.drop_chat(message.chat.id) if requests is not None else 0
+    suffix = (
+        f" Ещё снял из очереди {dropped} неотвеченных." if dropped else ""
+    )
     await message.reply(
-        f"Историю чата в базе очистил ({count} сообщений). Лор и профили не трогал."
+        f"Историю чата в базе очистил ({count} сообщений). Лор и профили не трогал.{suffix}"
     )
 
 

@@ -43,8 +43,8 @@ def check_python_version():
     print("[1/6] Проверка версии Python...")
     v = sys.version_info
     print(f"      Обнаружен Python {v.major}.{v.minor}.{v.micro} ({platform.system()})")
-    if v < (3, 10):
-        print(f"\n[!] Ошибка: Требуется Python версии 3.10 или выше!")
+    if v < (3, 11):
+        print(f"\n[!] Ошибка: Требуется Python версии 3.11 или выше!")
         print(f"    Текущая версия: {v.major}.{v.minor}. Пожалуйста, обновите Python.")
         sys.exit(1)
     print("      [OK] Версия Python подходит.\n")

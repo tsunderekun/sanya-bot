@@ -141,6 +141,38 @@ class RequestQueue:
             task.cancel()
         await asyncio.gather(*tasks, return_exceptions=True)
 
+    def drop(self, predicate) -> int:
+        """Remove queued items matching ``predicate``; returns how many."""
+        kept: list[Request] = []
+        dropped = 0
+        while True:
+            try:
+                item = self._queue.get_nowait()
+            except asyncio.QueueEmpty:
+                break
+            self._queue.task_done()
+            if predicate(item):
+                dropped += 1
+            else:
+                kept.append(item)
+        for item in kept:
+            self._queue.put_nowait(item)
+        return dropped
+
+    def drop_chat(self, chat_id: int) -> int:
+        return self.drop(lambda item: item.message.chat.id == chat_id)
+
+    def drop_user(self, chat_id: int, user_id: int) -> int:
+        def match(item: Request) -> bool:
+            author = getattr(item.message, "from_user", None)
+            return (
+                item.message.chat.id == chat_id
+                and author is not None
+                and author.id == user_id
+            )
+
+        return self.drop(match)
+
     async def work(self, process):
         while True:
             item = await self._queue.get()

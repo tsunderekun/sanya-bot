@@ -126,7 +126,7 @@ async def cmd_forgetme(message: types.Message, db: Database):
     await message.reply(prompt_text, reply_markup=keyboard, parse_mode="HTML")
 
 
-async def cb_forgetme(query: CallbackQuery, db: Database):
+async def cb_forgetme(query: CallbackQuery, db: Database, requests=None):
     match = re.fullmatch(
         r"forget:(cancel|msgs|all):([0-9]{1,19}):([0-9]{1,19})", query.data or ""
     )
@@ -165,6 +165,8 @@ async def cb_forgetme(query: CallbackQuery, db: Database):
             await query.answer("Не удалось очистить данные", show_alert=True)
             return
         deleted_msgs, deleted_prof = result
+        if requests is not None and isinstance(query.message, types.Message):
+            requests.drop_chat(query.message.chat.id)
         logging.info(
             f"Админ {clicker_id} полностью снес пользователя {target_id}: msgs={deleted_msgs}, prof={deleted_prof}"
         )
@@ -185,6 +187,8 @@ async def cb_forgetme(query: CallbackQuery, db: Database):
             await query.answer("Не удалось очистить данные", show_alert=True)
             return
         deleted_msgs, _ = result
+        if requests is not None and isinstance(query.message, types.Message):
+            requests.drop_user(query.message.chat.id, target_id)
         logging.info(
             f"Очищены сообщения пользователя {target_id}: msgs={deleted_msgs} (инициатор: {clicker_id})"
         )

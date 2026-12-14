@@ -122,12 +122,15 @@ class TypedChatDeliveryTests(unittest.IsolatedAsyncioTestCase):
         )
 
     async def _run(
-        self, raw, *, typed=True, text="ну и денёк", patch_burst=True
+        self, raw, *, typed=True, text="ну и денёк", patch_burst=True, safe=False
     ):
         path = Path(self.enterContext(tempfile.TemporaryDirectory())) / "typed.db"
         message = self._message(text)
         bot = self._bot()
-        llm = NS(generate=AsyncMock(return_value=raw))
+        if isinstance(raw, list):
+            llm = NS(generate=AsyncMock(side_effect=raw))
+        else:
+            llm = NS(generate=AsyncMock(return_value=raw))
         send_sticker = AsyncMock(return_value=True)
         automatic = MagicMock(return_value=True)
         send_burst = (
@@ -142,9 +145,25 @@ class TypedChatDeliveryTests(unittest.IsolatedAsyncioTestCase):
                 patch("sanya.services.chat.send_burst_messages", send_burst),
                 patch("sanya.services.chat.send_sanya_sticker", send_sticker),
                 patch("sanya.services.chat.automatic_sticker", automatic),
+                patch(
+                    "sanya.services.chat.safe_mode",
+                    AsyncMock(return_value=safe),
+                ),
             ):
                 await process_chat_message(message, bot, db=db, llm=llm)
         return message, bot, llm, send_sticker, automatic, send_burst
+
+    async def test_safe_mode_empty_typed_reply_retries_as_text(self):
+        message, _, llm, send_sticker, _, send_burst = await self._run(
+            [_typed("", "😁", ""), "Давай по делу, что случилось?"],
+            safe=True,
+        )
+
+        self.assertEqual(llm.generate.await_count, 2)
+        send_sticker.assert_not_called()
+        self.assertEqual(
+            send_burst.await_args.args[3], "Давай по делу, что случилось?"
+        )
 
     async def test_typed_sticker_is_explicit_and_bypasses_automatic_sticker(self):
         message, _, llm, send_sticker, automatic, _ = await self._run(

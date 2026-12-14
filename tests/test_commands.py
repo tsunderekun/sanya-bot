@@ -3,7 +3,7 @@ import sqlite3
 import unittest
 from contextlib import closing
 from types import SimpleNamespace
-from unittest.mock import AsyncMock, patch
+from unittest.mock import AsyncMock, MagicMock, patch
 
 from aiogram.enums import ChatType
 
@@ -118,6 +118,16 @@ class CommandTests(unittest.IsolatedAsyncioTestCase):
         await cmd_clear(self.message, self.db)
         self.db.run.assert_awaited_once_with(Repository.clear_history, -1001)
         self.assertIn("Не удалось", self.message.reply.await_args.args[0])
+
+    async def test_clear_drops_pending_queue_items(self):
+        self.message.chat.type = ChatType.PRIVATE
+        self.db.run.return_value = 3
+        queue = SimpleNamespace(drop_chat=MagicMock(return_value=2))
+
+        await cmd_clear(self.message, self.db, queue)
+
+        queue.drop_chat.assert_called_once_with(-1001)
+        self.assertIn("снял из очереди 2", self.message.reply.await_args.args[0])
 
     async def test_search_parses_newline_and_reports_queue_rejection(self):
         self.message.text = "/s@ponyeb228_bot\nцены на RTX 3070"

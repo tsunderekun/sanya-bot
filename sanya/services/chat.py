@@ -2385,11 +2385,9 @@ async def _generate_with_retries(
 
     def typed_action_only(text: str) -> bool:
         """True for a valid typed reply that only carries a sticker/reaction."""
-        return bool(
-            typed_reply is not None
-            and not text.strip()
-            and (typed_reply.sticker or typed_reply.reaction)
-        )
+        if typed_reply is None or text.strip() or safe:
+            return False
+        return bool(typed_reply.sticker or typed_reply.reaction)
 
     async def generate(
         search: str = "", correction: str = "", *, use_history: bool = True

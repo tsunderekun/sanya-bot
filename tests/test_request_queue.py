@@ -8,6 +8,27 @@ from sanya.services.search import SearchEvidence
 
 
 class RequestQueueTests(unittest.IsolatedAsyncioTestCase):
+    async def test_drop_removes_only_matching_pending_items(self):
+        queue = RequestQueue()
+
+        def make(chat_id, user_id, message_id):
+            return SimpleNamespace(
+                from_user=SimpleNamespace(id=user_id),
+                chat=SimpleNamespace(id=chat_id),
+                message_id=message_id,
+                text="",
+            )
+
+        with patch("sanya.services.queue.USER_COOLDOWN_SECONDS", 0):
+            await queue.enqueue(make(-100, 1, 1))
+            await queue.enqueue(make(-100, 2, 2))
+            await queue.enqueue(make(-200, 1, 3))
+
+        self.assertEqual(queue.drop_user(-100, 1), 1)
+        self.assertEqual(queue.drop_chat(-100), 1)
+        self.assertEqual(queue._queue.qsize(), 1)
+        self.assertIs(queue._queue.get_nowait().message.chat.id, -200)
+
     async def test_queue_marks_done_and_unmarks_failed_requests(self):
         calls = []
 

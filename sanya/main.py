@@ -78,6 +78,20 @@ def build_dispatcher() -> Dispatcher:
     return dp
 
 
+async def _db_maintenance(db: Database) -> None:
+    """Drop stale processed marks even if the bot never restarts."""
+    while True:
+        await asyncio.sleep(6 * 3600)
+        try:
+            removed = await db.run(
+                Repository.prune_processed_messages, PROCESSED_MESSAGES_TTL_DAYS
+            )
+            if removed:
+                logging.info("Обслуживание SQLite: снято %s старых отметок", removed)
+        except Exception:
+            logging.exception("Обслуживание SQLite не удалось")
+
+
 async def main():
     if not BOT_TOKEN or BOT_TOKEN.startswith("1234567890"):
         print("\n[!] ОШИБКА: Задай TELEGRAM_BOT_TOKEN в файле .env!\n")
@@ -146,6 +160,7 @@ async def main():
         process = partial(process_chat_message, bot=bot, db=db, llm=llm, voice=voice)
         worker = asyncio.create_task(requests.work(process))
         sync = asyncio.create_task(sync_sticker_packs(bot, db))
+        maintenance = asyncio.create_task(_db_maintenance(db))
         try:
             await build_dispatcher().start_polling(
                 bot,
@@ -160,11 +175,13 @@ async def main():
         finally:
             worker.cancel()
             sync.cancel()
+            maintenance.cancel()
             if image_generation is not None:
                 await image_generation.close()
             await asyncio.gather(
                 worker,
                 sync,
+                maintenance,
                 requests.close(),
                 meme_precache.close(),
                 return_exceptions=True,
