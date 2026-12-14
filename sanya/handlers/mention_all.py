@@ -22,6 +22,45 @@ _LOOKUP_CONCURRENCY = 4
 _GROUPS = (ChatType.GROUP, ChatType.SUPERGROUP)
 _CONSENT_ON = frozenset({"on", "вкл", "включить", "да", "+", "1"})
 _CONSENT_OFF = frozenset({"off", "выкл", "выключить", "нет", "-", "0"})
+_BROADCAST_FAILURE = "Не получилось разослать упоминания. Попробуй позже."
+_running_tasks: set[asyncio.Task] = set()
+
+
+def _forget_task(task: asyncio.Task) -> None:
+    _running_tasks.discard(task)
+    if task.cancelled():
+        return
+    error = task.exception()
+    if error is not None:
+        log.error("@all task failed: %s", type(error).__name__, exc_info=error)
+
+
+def _spawn(coro) -> asyncio.Task:
+    """Send the member sweep and mentions off the update handler's path."""
+    task = asyncio.create_task(coro)
+    _running_tasks.add(task)
+    task.add_done_callback(_forget_task)
+    return task
+
+
+async def wait_pending() -> None:
+    """Wait for every background @all broadcast (tests, shutdown)."""
+    while _running_tasks:
+        await asyncio.gather(*tuple(_running_tasks), return_exceptions=True)
+
+
+async def _reply_once(message: types.Message, text: str, **kwargs) -> bool:
+    """Send one message; a delivery error is logged and never retried."""
+    try:
+        await message.reply(text, **kwargs)
+    except Exception as exc:
+        log.warning(
+            "@all reply delivery failed chat_id=%s error=%s",
+            getattr(message.chat, "id", 0),
+            type(exc).__name__,
+        )
+        return False
+    return True
 
 
 def _is_present(member) -> bool:
@@ -123,6 +162,37 @@ async def mention_all(
             )
             return
     cooldowns[chat_id] = now
+    caller_id = author.id if author else None
+    _spawn(
+        _broadcast_mentions(
+            message,
+            bot,
+            db,
+            chat_id=chat_id,
+            title=title,
+            admin_users=admin_users,
+            author=author,
+            caller_id=caller_id,
+            cooldowns=cooldowns,
+            previous=previous,
+        )
+    )
+
+
+async def _broadcast_mentions(
+    message: types.Message,
+    bot: Bot,
+    db: Database,
+    *,
+    chat_id: int,
+    title: str,
+    admin_users: dict,
+    author,
+    caller_id: int | None,
+    cooldowns: dict[int, float],
+    previous: float | None,
+):
+    """Background half of /all: collect consented members and tag them."""
 
     def restore_cooldown():
         if previous is None:
@@ -130,114 +200,138 @@ async def mention_all(
         else:
             cooldowns[chat_id] = previous
 
-    allowed = await db.run(Repository.list_all_allowed, chat_id)
-    allowed = set(allowed or ())
-    caller_id = author.id if author else None
-    roster = await db.run(Repository.get_member_roster, chat_id)
-    members = roster.get("members") or ()
-    roster_ids = {row["user_id"] for row in members}
-    incomplete = False
+    sent = 0
+    try:
+        allowed = await db.run(Repository.list_all_allowed, chat_id)
+        allowed = set(allowed or ())
+        roster = await db.run(Repository.get_member_roster, chat_id)
+        members = roster.get("members") or ()
+        roster_ids = {row["user_id"] for row in members}
+        incomplete = False
 
-    async def lookup(user_id: int):
-        try:
-            member = await bot.get_chat_member(chat_id, user_id)
-        except TelegramBadRequest as exc:
-            reason = exc.message.casefold()
-            if any(
-                msg in reason
-                for msg in ("participant_id_invalid", "user not found")
-            ):
-                return None
-            raise
-        if _is_present(member) and not member.user.is_bot:
-            return member.user
-        return None
+        async def lookup(user_id: int):
+            try:
+                member = await bot.get_chat_member(chat_id, user_id)
+            except TelegramBadRequest as exc:
+                reason = exc.message.casefold()
+                if any(
+                    msg in reason
+                    for msg in ("participant_id_invalid", "user not found")
+                ):
+                    return None
+                raise
+            if _is_present(member) and not member.user.is_bot:
+                return member.user
+            return None
 
-    async def add_looked_up(pending: list[int]):
-        nonlocal incomplete
-        for start in range(0, len(pending), _LOOKUP_CONCURRENCY):
-            found = await asyncio.gather(
-                *(lookup(uid) for uid in pending[start : start + _LOOKUP_CONCURRENCY]),
-                return_exceptions=True,
+        async def add_looked_up(pending: list[int]):
+            nonlocal incomplete
+            for start in range(0, len(pending), _LOOKUP_CONCURRENCY):
+                found = await asyncio.gather(
+                    *(
+                        lookup(uid)
+                        for uid in pending[start : start + _LOOKUP_CONCURRENCY]
+                    ),
+                    return_exceptions=True,
+                )
+                for user in found:
+                    if isinstance(user, TelegramAPIError):
+                        if not incomplete:
+                            log.warning(
+                                "@all member lookup interrupted: %s",
+                                type(user).__name__,
+                            )
+                        incomplete = True
+                    elif isinstance(user, BaseException):
+                        raise user
+                    elif user:
+                        people[user.id] = _user_info(user)
+                if incomplete:
+                    break
+
+        if members:
+            people = _roster_people(roster, allowed, caller_id, admin_users)
+            missing = sorted(
+                uid
+                for uid in allowed
+                if uid not in roster_ids and uid not in admin_users and uid != caller_id
             )
-            for user in found:
-                if isinstance(user, TelegramAPIError):
-                    if not incomplete:
-                        log.warning(
-                            "@all member lookup interrupted: %s", type(user).__name__
-                        )
-                    incomplete = True
-                elif isinstance(user, BaseException):
-                    raise user
-                elif user:
-                    people[user.id] = _user_info(user)
-            if incomplete:
-                break
-
-    if members:
-        people = _roster_people(roster, allowed, caller_id, admin_users)
-        missing = sorted(
-            uid
-            for uid in allowed
-            if uid not in roster_ids and uid not in admin_users and uid != caller_id
-        )
-        await add_looked_up(missing)
-        if roster.get("last_error") or not roster.get("last_synced_at"):
+            await add_looked_up(missing)
+            if roster.get("last_error") or not roster.get("last_synced_at"):
+                await db.run(Repository.request_member_sync, chat_id, title)
+        else:
             await db.run(Repository.request_member_sync, chat_id, title)
-    else:
-        await db.run(Repository.request_member_sync, chat_id, title)
-        people = {
-            uid: _user_info(user)
-            for uid, user in admin_users.items()
-            if uid in allowed and uid != caller_id
-        }
-        pending = sorted(
-            uid for uid in allowed if uid not in admin_users and uid != caller_id
-        )
-        await add_looked_up(pending)
-
-    if author:
-        people.pop(author.id, None)
-    if not people:
-        restore_cooldown()
-        if incomplete:
-            text = (
-                "Telegram не дал проверить участников, а других подтверждённых нет. "
-                "Проверь, что бот назначен админом группы."
+            people = {
+                uid: _user_info(user)
+                for uid, user in admin_users.items()
+                if uid in allowed and uid != caller_id
+            }
+            pending = sorted(
+                uid for uid in allowed if uid not in admin_users and uid != caller_id
             )
-        elif allowed:
-            text = (
-                "Не нашёл в группе тех, кто разрешил тег. "
-                "Пусть проверят /allme on."
+            await add_looked_up(pending)
+
+        if author:
+            people.pop(author.id, None)
+        if not people:
+            restore_cooldown()
+            if incomplete:
+                text = (
+                    "Telegram не дал проверить участников, а других подтверждённых нет. "
+                    "Проверь, что бот назначен админом группы."
+                )
+            elif allowed:
+                text = (
+                    "Не нашёл в группе тех, кто разрешил тег. "
+                    "Пусть проверят /allme on."
+                )
+            else:
+                text = "Пока никто не разрешил тег через /allme on."
+            if not members:
+                text += " Список участников ещё собирается, попробуй /all через минуту."
+            await message.reply(text)
+            return
+
+        mentions = [_mention(uid, *info) for uid, info in people.items()]
+        total = await _member_count(bot, chat_id)
+        roster_total = sum(1 for row in members if not row["is_bot"]) if members else 0
+        for start in range(0, len(mentions), _BATCH_SIZE):
+            header = ""
+            if not start:
+                header = f"Зову участников: {len(mentions)}"
+                if roster_total:
+                    header += f" из {roster_total}"
+                header += "\n"
+                if total:
+                    header += f"В группе {total}; "
+                header += "тегаю только тех, кто разрешил /allme on.\n"
+                if not members:
+                    header += "Список ещё собирается, зову только проверенных.\n"
+                if incomplete:
+                    header += "Telegram дал проверить не всех.\n"
+            await message.reply(
+                header + ", ".join(mentions[start : start + _BATCH_SIZE]),
+                parse_mode="HTML",
+            )
+            sent += 1
+    except asyncio.CancelledError:
+        if not sent:
+            restore_cooldown()
+        raise
+    except Exception as exc:
+        # The broadcast already left the handler: report it in the chat and let
+        # the caller retry when nothing was delivered yet.
+        if not sent:
+            restore_cooldown()
+        if isinstance(exc, TelegramAPIError):
+            log.warning(
+                "@all broadcast interrupted chat_id=%s error=%s",
+                chat_id,
+                type(exc).__name__,
             )
         else:
-            text = "Пока никто не разрешил тег через /allme on."
-        if not members:
-            text += " Список участников ещё собирается, попробуй /all через минуту."
-        await message.reply(text)
-        return
-
-    mentions = [_mention(uid, *info) for uid, info in people.items()]
-    total = await _member_count(bot, chat_id)
-    roster_total = sum(1 for row in members if not row["is_bot"]) if members else 0
-    for start in range(0, len(mentions), _BATCH_SIZE):
-        header = ""
-        if not start:
-            header = f"Зову участников: {len(mentions)}"
-            if roster_total:
-                header += f" из {roster_total}"
-            header += "\n"
-            if total:
-                header += f"В группе {total}; "
-            header += "тегаю только тех, кто разрешил /allme on.\n"
-            if not members:
-                header += "Список ещё собирается, зову только проверенных.\n"
-            if incomplete:
-                header += "Telegram дал проверить не всех.\n"
-        await message.reply(
-            header + ", ".join(mentions[start : start + _BATCH_SIZE]),
-            parse_mode="HTML",
-        )
+            log.exception("@all broadcast crashed chat_id=%s", chat_id)
+        await _reply_once(message, _BROADCAST_FAILURE)
 
 
 async def all_consent(message: types.Message, db: Database):

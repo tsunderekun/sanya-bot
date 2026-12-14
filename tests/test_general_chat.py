@@ -1098,3 +1098,74 @@ class ChatContextTests(unittest.IsolatedAsyncioTestCase):
         ):
             with self.subTest(other=other):
                 self.assertEqual(grounded_sale_reply(other), "")
+
+
+class ChatMetricsTests(unittest.IsolatedAsyncioTestCase):
+    def _message(self, text):
+        return SimpleNamespace(
+            chat=SimpleNamespace(id=42, type="private"),
+            message_id=2,
+            from_user=SimpleNamespace(id=42, username="kent"),
+            text=text,
+            caption=None,
+            photo=None,
+            sticker=None,
+            reply_to_message=None,
+        )
+
+    def _bot(self):
+        return SimpleNamespace(
+            get_me=AsyncMock(
+                return_value=SimpleNamespace(id=9, username="ponyeb228_bot")
+            ),
+            send_chat_action=AsyncMock(),
+        )
+
+    async def test_one_generation_is_logged_without_the_request_text(self):
+        secret = "Секретный трамвайный маршрут 17"
+        with tempfile.TemporaryDirectory() as root:
+            async with Database(Path(root) / "metrics.db") as db:
+                llm = SimpleNamespace(generate=AsyncMock(return_value="Да норм всё"))
+                with (
+                    patch(
+                        "sanya.services.chat.send_burst_messages",
+                        AsyncMock(return_value=[3]),
+                    ),
+                    patch("sanya.services.chat.keep_typing", AsyncMock()),
+                    self.assertLogs(level="INFO") as logs,
+                ):
+                    await process_chat_message(
+                        self._message(secret), self._bot(), db=db, llm=llm
+                    )
+        lines = [line for line in logs.output if "llm_request" in line]
+        self.assertEqual(len(lines), 1)
+        line = lines[0]
+        self.assertIn("chat_id=42", line)
+        self.assertIn("user_id=42", line)
+        self.assertIn("mode=CHAT", line)
+        self.assertIn("generations=1", line)
+        self.assertIn("retries=0", line)
+        self.assertIn("fallback=False", line)
+        self.assertIn("elapsed_ms=", line)
+        self.assertNotIn(secret, line)
+        self.assertNotIn("Да норм всё", line)
+
+    async def test_retries_and_fallback_are_marked_in_the_log(self):
+        with tempfile.TemporaryDirectory() as root:
+            async with Database(Path(root) / "metrics.db") as db:
+                llm = SimpleNamespace(generate=AsyncMock(return_value=""))
+                with (
+                    patch(
+                        "sanya.services.chat.send_burst_messages",
+                        AsyncMock(return_value=[3]),
+                    ),
+                    patch("sanya.services.chat.keep_typing", AsyncMock()),
+                    self.assertLogs(level="INFO") as logs,
+                ):
+                    await process_chat_message(
+                        self._message("ну и денёк"), self._bot(), db=db, llm=llm
+                    )
+        line = next(line for line in logs.output if "llm_request" in line)
+        self.assertIn("generations=2", line)
+        self.assertIn("retries=1", line)
+        self.assertIn("fallback=True", line)

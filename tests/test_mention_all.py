@@ -1,3 +1,4 @@
+import asyncio
 import tempfile
 import unittest
 from pathlib import Path
@@ -8,7 +9,12 @@ from aiogram.exceptions import TelegramBadRequest, TelegramRetryAfter
 from aiogram.methods import GetChatMember
 
 from sanya.database import Database
-from sanya.handlers.mention_all import _CALL, all_consent, mention_all
+from sanya.handlers.mention_all import (
+    _CALL,
+    all_consent,
+    mention_all,
+    wait_pending,
+)
 from sanya.repository import Repository
 
 
@@ -101,6 +107,7 @@ class MentionAllTests(unittest.IsolatedAsyncioTestCase):
             allowed={2, 4},
         )
         await mention_all(message, bot, db, {})
+        await wait_pending()
         text = message.reply.await_args.args[0]
         self.assertIn('tg://user?id=2"', text)
         self.assertNotIn('tg://user?id=3"', text)
@@ -124,6 +131,7 @@ class MentionAllTests(unittest.IsolatedAsyncioTestCase):
             allowed={2, 3},
         )
         await mention_all(message, bot, db, {})
+        await wait_pending()
         text = message.reply.await_args.args[0]
         self.assertIn('tg://user?id=2"', text)
         self.assertIn('tg://user?id=3"', text)
@@ -147,6 +155,7 @@ class MentionAllTests(unittest.IsolatedAsyncioTestCase):
             allowed={2, 3},
         )
         await mention_all(message, bot, db, {})
+        await wait_pending()
         text = message.reply.await_args.args[0]
         self.assertIn('tg://user?id=2"', text)
         self.assertIn('tg://user?id=3"', text)
@@ -176,6 +185,7 @@ class MentionAllTests(unittest.IsolatedAsyncioTestCase):
             self.assertLogs("sanya.handlers.mention_all", "WARNING"),
         ):
             await mention_all(message, bot, db, cooldowns)
+            await wait_pending()
             self.assertEqual(bot.get_chat_member.await_count, 4)
             text = message.reply.await_args.args[0]
             self.assertIn('tg://user?id=2"', text)
@@ -204,6 +214,7 @@ class MentionAllTests(unittest.IsolatedAsyncioTestCase):
             cooldowns = {}
             with patch("sanya.handlers.mention_all.monotonic", return_value=100):
                 await mention_all(message, bot, db, cooldowns)
+                await wait_pending()
             text = message.reply.await_args.args[0]
             for uid in (2, 3, 6):
                 self.assertIn(f'tg://user?id={uid}"', text)
@@ -223,6 +234,7 @@ class MentionAllTests(unittest.IsolatedAsyncioTestCase):
         )
         db = fake_db(allowed=[2])
         await mention_all(message, bot, db, {})
+        await wait_pending()
         self.assertIn('tg://user?id=2"', message.reply.await_args.args[0])
         self.assertNotIn('tg://user?id=3"', message.reply.await_args.args[0])
         bot.get_chat_member.assert_awaited_once_with(-100, 2)
@@ -235,6 +247,7 @@ class MentionAllTests(unittest.IsolatedAsyncioTestCase):
         )
         db = fake_db(allowed=[2])
         await mention_all(message, bot, db, {})
+        await wait_pending()
         self.assertIn('tg://user?id=2"', message.reply.await_args.args[0])
         bot.get_chat_member.assert_awaited_once_with(-100, 2)
 
@@ -255,6 +268,7 @@ class MentionAllTests(unittest.IsolatedAsyncioTestCase):
                 message.from_user = member(uid).user
                 with patch("sanya.handlers.mention_all.monotonic", return_value=now):
                     await mention_all(message, bot, db, cooldowns)
+                    await wait_pending()
                 self.assertIn(expected, message.reply.await_args.args[0])
 
     async def test_anonymous_admin_and_multiple_batches(self):
@@ -270,6 +284,7 @@ class MentionAllTests(unittest.IsolatedAsyncioTestCase):
         bot = NS(get_chat_administrators=AsyncMock(return_value=admins))
         db = fake_db(allowed=range(2, 23))
         await mention_all(message, bot, db, {})
+        await wait_pending()
         self.assertEqual(
             [
                 call.args[0].count("tg://user?id=")
@@ -287,6 +302,7 @@ class MentionAllTests(unittest.IsolatedAsyncioTestCase):
         db = fake_db(allowed=[1, 42])
         with patch("sanya.handlers.mention_all.ADMIN_IDS", {42}):
             await mention_all(message, bot, db, {})
+        await wait_pending()
         self.assertIn('tg://user?id=1"', message.reply.await_args.args[0])
 
     async def test_consent_status_on_off_and_private_hint(self):
@@ -323,3 +339,38 @@ class MentionAllTests(unittest.IsolatedAsyncioTestCase):
             )
             await all_consent(private, db)
             self.assertIn("работает в группе", private.reply.await_args.args[0])
+
+    async def test_handler_returns_before_the_member_sweep_finishes(self):
+        gate = asyncio.Event()
+
+        async def get_member(chat_id, uid):
+            await gate.wait()
+            return member(uid)
+
+        message = group_message(1)
+        bot = NS(
+            get_chat_administrators=AsyncMock(return_value=[member(1)]),
+            get_chat_member=AsyncMock(side_effect=get_member),
+        )
+        db = fake_db(allowed=[2])
+        cooldowns = {}
+        await mention_all(message, bot, db, cooldowns)
+        # The handler is already done while the sweep still waits on Telegram.
+        self.assertIn(-100, cooldowns)
+        message.reply.assert_not_awaited()
+        gate.set()
+        await wait_pending()
+        self.assertIn('tg://user?id=2"', message.reply.await_args.args[0])
+
+    async def test_broadcast_failure_is_logged_and_cooldown_is_released(self):
+        message = group_message(1)
+        bot = NS(get_chat_administrators=AsyncMock(return_value=[member(1)]))
+        db = NS(run=AsyncMock(side_effect=RuntimeError("db down")))
+        cooldowns = {}
+        await mention_all(message, bot, db, cooldowns)
+        self.assertIn(-100, cooldowns)
+        with self.assertLogs("sanya.handlers.mention_all", "ERROR"):
+            await wait_pending()
+        self.assertEqual(cooldowns, {})
+        message.reply.assert_awaited_once()
+        self.assertIn("Не получилось разослать", message.reply.await_args.args[0])

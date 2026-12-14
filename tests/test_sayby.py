@@ -1,3 +1,4 @@
+import asyncio
 import tempfile
 import unittest
 from pathlib import Path
@@ -51,6 +52,7 @@ class SayByTests(unittest.IsolatedAsyncioTestCase):
                 llm = SimpleNamespace(generate=AsyncMock(return_value="Да норм карта\nБери"))
                 with patch.object(sayby, "SAYBY_ALLOWED_IDS", {42}):
                     await sayby.cmd_sayby(message, db, llm)
+                    await sayby.wait_pending()
 
         system = llm.generate.await_args.kwargs["system_prompt"]
         self.assertIn("Ты не Саня", system)
@@ -86,6 +88,7 @@ class SayByTests(unittest.IsolatedAsyncioTestCase):
                 llm = SimpleNamespace(generate=AsyncMock(return_value="Норм"))
                 with patch.object(sayby, "SAYBY_ALLOWED_IDS", {42}):
                     await sayby.cmd_sayby(message, db, llm)
+                    await sayby.wait_pending()
         self.assertEqual(
             llm.generate.await_args.args[0][0]["content"], "Как дела?"
         )
@@ -122,6 +125,7 @@ class SayByTests(unittest.IsolatedAsyncioTestCase):
                     ) as send,
                 ):
                     await sayby.cmd_askby(message, SimpleNamespace(), db, llm)
+                    await sayby.wait_pending()
 
         system = llm.generate.await_args.kwargs["system_prompt"]
         self.assertIn("Сейчас с тобой говорит Кент", system)
@@ -142,3 +146,62 @@ class SayByTests(unittest.IsolatedAsyncioTestCase):
                     )
         llm.generate.assert_not_called()
         self.assertIn("только для тестов", message.reply.await_args.args[0])
+
+    async def test_handler_returns_before_generation_finishes(self):
+        gate = asyncio.Event()
+
+        async def generate(*args, **kwargs):
+            await gate.wait()
+            return "Норм"
+
+        with tempfile.TemporaryDirectory() as root:
+            async with Database(Path(root) / "sayby.db") as db:
+                await db.run(
+                    Repository.set_persona_notes, 123, "Кент из чата", "kent", "Кент"
+                )
+                message = make_message()
+                llm = SimpleNamespace(generate=AsyncMock(side_effect=generate))
+                with patch.object(sayby, "SAYBY_ALLOWED_IDS", {42}):
+                    await sayby.cmd_sayby(message, db, llm)
+                    # The update handler returned while the model is still busy.
+                    message.reply.assert_not_awaited()
+                    gate.set()
+                    await sayby.wait_pending()
+        message.reply.assert_awaited_once()
+        self.assertIn("tg://user?id=123", message.reply.await_args.args[0])
+
+    async def test_generation_error_is_logged_and_answered_once(self):
+        with tempfile.TemporaryDirectory() as root:
+            async with Database(Path(root) / "sayby.db") as db:
+                await db.run(
+                    Repository.set_persona_notes, 123, "Кент из чата", "kent", "Кент"
+                )
+                message = make_message()
+                llm = SimpleNamespace(
+                    generate=AsyncMock(side_effect=RuntimeError("ollama down"))
+                )
+                with (
+                    patch.object(sayby, "SAYBY_ALLOWED_IDS", {42}),
+                    self.assertLogs("sanya.handlers.sayby", "ERROR"),
+                ):
+                    await sayby.cmd_sayby(message, db, llm)
+                    await sayby.wait_pending()
+        message.reply.assert_awaited_once()
+        self.assertIn("Не получилось ответить", message.reply.await_args.args[0])
+
+    async def test_failed_delivery_is_logged_and_not_retried(self):
+        with tempfile.TemporaryDirectory() as root:
+            async with Database(Path(root) / "sayby.db") as db:
+                await db.run(
+                    Repository.set_persona_notes, 123, "Кент из чата", "kent", "Кент"
+                )
+                message = make_message()
+                message.reply = AsyncMock(side_effect=RuntimeError("bad request"))
+                llm = SimpleNamespace(generate=AsyncMock(return_value=""))
+                with (
+                    patch.object(sayby, "SAYBY_ALLOWED_IDS", {42}),
+                    self.assertLogs("sanya.handlers.sayby", "WARNING"),
+                ):
+                    await sayby.cmd_sayby(message, db, llm)
+                    await sayby.wait_pending()
+        message.reply.assert_awaited_once()

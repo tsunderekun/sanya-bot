@@ -281,6 +281,7 @@ async def process_chat_message(
     def active() -> bool:
         return is_active is None or bool(is_active())
 
+    request_started = monotonic()
     if not active():
         return
     if not message.from_user:
@@ -805,6 +806,7 @@ async def process_chat_message(
                 send_answer=send_answer,
                 mode=mode,
                 rofl=rofl,
+                started=request_started,
             )
         )
     finally:
@@ -1733,6 +1735,7 @@ class _ReplyContext:
     send_answer: object
     mode: Mode
     rofl: bool
+    started: float = 0.0
 
 
 @dataclass(slots=True)
@@ -2720,6 +2723,63 @@ async def _generate_with_retries(
     collected: _CollectedNotes,
     dialog: _PreparedDialog,
 ) -> _GeneratedReply:
+    """Generate the reply and log one structured metrics line per request."""
+    stats = _RequestStats()
+    started = ctx.started or monotonic()
+    reply: _GeneratedReply | None = None
+    try:
+        reply = await _generate_reply(ctx, collected, dialog, stats)
+        return reply
+    finally:
+        logging.info(
+            "llm_request chat_id=%s user_id=%s mode=%s generations=%s "
+            "retries=%s fallback=%s elapsed_ms=%.0f",
+            ctx.chat_id,
+            ctx.user_id,
+            collected.mode.name,
+            stats.generations,
+            max(stats.generations - 1, 0),
+            _used_fallback(reply),
+            (monotonic() - started) * 1000,
+        )
+
+
+@dataclass(slots=True)
+class _RequestStats:
+    """Per-request generation counters for the metrics line."""
+
+    generations: int = 0
+
+
+# Replies produced without the model's own answer: the generic chat failure,
+# its safe-mode variant, the pinned-facts fallback and Ollama tech errors.
+_FALLBACK_REPLIES = frozenset(
+    {
+        CHAT_FALLBACK,
+        "Не получилось собрать ответ. Попробуй ещё раз.",
+        *CHAT_FAILURE_REPLIES,
+    }
+)
+_PINNED_FALLBACK_PREFIX = "Точные данные: "
+
+
+def _used_fallback(reply: _GeneratedReply | None) -> bool:
+    if reply is None:
+        return True
+    text = reply.result.strip()
+    return bool(
+        text in _FALLBACK_REPLIES
+        or text.startswith(_PINNED_FALLBACK_PREFIX)
+        or _is_llm_tech_error(text)
+    )
+
+
+async def _generate_reply(
+    ctx: _ReplyContext,
+    collected: _CollectedNotes,
+    dialog: _PreparedDialog,
+    stats: _RequestStats,
+) -> _GeneratedReply:
     """Generate the reply, validate it and run the retry passes."""
     llm = ctx.llm
     query_text = ctx.query_text
@@ -2770,6 +2830,7 @@ async def _generate_with_retries(
         )
         if typed_mode:
             instructions += "\n\n" + TYPED_OUTPUT_DIRECTIVE
+        stats.generations += 1
         raw = await llm.generate(
             [turn] if not dialog.use_history or not use_history else [*history, turn],
             is_detailed_request=mode is not Mode.CHAT,

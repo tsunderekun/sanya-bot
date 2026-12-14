@@ -1,6 +1,8 @@
 """Owner-only test command: answer on behalf of a tagged chat member."""
 
+import asyncio
 import html
+import logging
 
 from aiogram import Router, types
 from aiogram.filters import Command
@@ -15,6 +17,50 @@ from ..services.render import clean_response
 from ..services.telegram import send_burst_messages
 from .access import resolve_target_user
 from .command_args import command_args
+
+log = logging.getLogger(__name__)
+_SAY_FAILURE = "Не получилось ответить от его имени."
+_ASK_FAILURE = "Не получилось ответить от лица Сани."
+_background_tasks: set[asyncio.Task] = set()
+
+
+def _forget_task(task: asyncio.Task) -> None:
+    _background_tasks.discard(task)
+    if task.cancelled():
+        return
+    error = task.exception()
+    if error is not None:
+        log.error(
+            "sayby background task failed: %s", type(error).__name__, exc_info=error
+        )
+
+
+def _spawn(coro) -> asyncio.Task:
+    """Run the slow generation away from the update handler's critical path."""
+    task = asyncio.create_task(coro)
+    _background_tasks.add(task)
+    task.add_done_callback(_forget_task)
+    return task
+
+
+async def wait_pending() -> None:
+    """Wait for every background /sayby and /askby reply (tests, shutdown)."""
+    while _background_tasks:
+        await asyncio.gather(*tuple(_background_tasks), return_exceptions=True)
+
+
+async def _reply_once(message: types.Message, text: str, **kwargs) -> bool:
+    """Send one message; a delivery error is logged and never retried."""
+    try:
+        await message.reply(text, **kwargs)
+    except Exception as exc:
+        log.warning(
+            "sayby reply delivery failed chat_id=%s error=%s",
+            getattr(message.chat, "id", 0),
+            type(exc).__name__,
+        )
+        return False
+    return True
 
 
 def _system_prompt(profile, examples=()) -> str:
@@ -73,21 +119,39 @@ async def cmd_sayby(message: types.Message, db: Database, llm: Ollama):
     examples = await db.run(
         Repository.get_user_recent_messages, message.chat.id, target_id, 5
     )
-    raw = await llm.generate(
-        [{"role": "user", "content": text}],
-        system_prompt=_system_prompt(profile, examples),
-        short_answer=True,
+    _spawn(
+        _say_as_kent(message, llm, profile, examples, text, target_id, target_name)
     )
-    answer, _, _ = clean_response(raw, Mode.CHAT)
+
+
+async def _say_as_kent(message, llm, profile, examples, text, target_id, target_name):
+    """Background half of /sayby: generate, then deliver exactly one reply."""
+    answer = ""
+    try:
+        raw = await llm.generate(
+            [{"role": "user", "content": text}],
+            system_prompt=_system_prompt(profile, examples),
+            short_answer=True,
+        )
+    except Exception as exc:
+        log.error(
+            "sayby generation failed chat_id=%s error=%s",
+            getattr(message.chat, "id", 0),
+            type(exc).__name__,
+            exc_info=exc,
+        )
+    else:
+        answer, _, _ = clean_response(raw, Mode.CHAT)
     if not answer:
-        await message.reply("Не получилось ответить от его имени.")
+        await _reply_once(message, _SAY_FAILURE)
         return
 
     display = html.escape(
         profile["first_name"] or profile["user_name"] or target_name or "Кент"
     )
     mention = f'<a href="tg://user?id={target_id}">{display}</a>'
-    await message.reply(
+    await _reply_once(
+        message,
         f"{mention}: {html.escape(answer)}",
         parse_mode="HTML",
     )
@@ -140,22 +204,44 @@ async def cmd_askby(message: types.Message, bot, db: Database, llm: Ollama):
     if mode in (Mode.CODE, Mode.PROMPT):
         mode = Mode.CHAT
     system = build_system_prompt(mode, text, directive)
-    raw = await llm.generate(
-        [{"role": "user", "content": text}],
-        system_prompt=system,
-        is_detailed_request=mode is Mode.DETAIL,
-    )
-    answer, _, _ = clean_response(raw, mode)
+    _spawn(_ask_as_sanya(message, bot, llm, system, text, mode))
+
+
+async def _ask_as_sanya(message, bot, llm, system, text, mode):
+    """Background half of /askby: generate and deliver Sanya's answer."""
+    answer = ""
+    try:
+        raw = await llm.generate(
+            [{"role": "user", "content": text}],
+            system_prompt=system,
+            is_detailed_request=mode is Mode.DETAIL,
+        )
+    except Exception as exc:
+        log.error(
+            "askby generation failed chat_id=%s error=%s",
+            getattr(message.chat, "id", 0),
+            type(exc).__name__,
+            exc_info=exc,
+        )
+    else:
+        answer, _, _ = clean_response(raw, mode)
     if not answer:
-        await message.reply("Не получилось ответить от лица Сани.")
+        await _reply_once(message, _ASK_FAILURE)
         return
-    await send_burst_messages(
-        bot,
-        message.chat.id,
-        message.message_id,
-        answer,
-        is_detailed=mode is Mode.DETAIL,
-    )
+    try:
+        await send_burst_messages(
+            bot,
+            message.chat.id,
+            message.message_id,
+            answer,
+            is_detailed=mode is Mode.DETAIL,
+        )
+    except Exception as exc:
+        log.warning(
+            "askby delivery failed chat_id=%s error=%s",
+            getattr(message.chat, "id", 0),
+            type(exc).__name__,
+        )
 
 
 def make_router() -> Router:
