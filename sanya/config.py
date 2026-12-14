@@ -102,6 +102,8 @@ USER_COOLDOWN_SECONDS = float(os.getenv("USER_COOLDOWN_SECONDS", "5.0"))
 MAX_PROACTIVE_PER_HOUR = int(os.getenv("MAX_PROACTIVE_PER_HOUR", "0"))
 NUM_PREDICT_CHAT = int(os.getenv("NUM_PREDICT_CHAT", "400"))
 ENABLE_THINKING = os.getenv("ENABLE_THINKING", "true").lower() in ("1", "true", "yes")
+# Эксперимент: блок стилевого профиля конфы в CHAT-промпте (по умолчанию выкл).
+STYLE_PROFILE_ENABLED = os.getenv("STYLE_PROFILE", "0").lower() in ("1", "true", "yes")
 # Политика thinking: always (текущее поведение) | auto (только DETAIL/CODE) | never.
 THINKING_POLICY = os.getenv("THINKING_POLICY", "always").lower()
 NUM_PREDICT_THINK = int(os.getenv("NUM_PREDICT_THINK", "1500"))

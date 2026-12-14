@@ -33,6 +33,20 @@ class PromptTests(unittest.TestCase):
             with self.subTest(rule=rule):
                 self.assertIn(rule.casefold(), prompt.casefold())
 
+    def test_style_profile_is_opt_in_for_chat_only(self):
+        from unittest.mock import patch
+
+        from sanya.prompts import STYLE_PROFILE
+
+        self.assertNotIn(STYLE_PROFILE, build_system_prompt(Mode.CHAT, "привет"))
+        with patch("sanya.prompts.STYLE_PROFILE_ENABLED", True):
+            chat = build_system_prompt(Mode.CHAT, "привет")
+            detail = build_system_prompt(Mode.DETAIL, "привет")
+        self.assertIn(STYLE_PROFILE, chat)
+        self.assertNotIn(STYLE_PROFILE, detail)
+        for phrase in ("Манера конфы", "«че»", "«хз»", "«норм»"):
+            self.assertIn(phrase, chat)
+
     def test_chat_loads_only_matching_lore(self):
         chat = build_system_prompt(Mode.CHAT, "что за слойпер?")
         self.assertIn("4PDA", chat)
