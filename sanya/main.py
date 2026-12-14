@@ -19,6 +19,8 @@ from .config import (
     BOT_TOKEN,
     DB_PATH,
     ENABLE_WEB_SEARCH,
+    HISTORY_KEEP_LAST,
+    HISTORY_RETENTION_DAYS,
     MAX_CONTEXT_CHARS,
     MAX_HISTORY,
     MODEL_NAME,
@@ -55,6 +57,7 @@ from .services.queue import (
     QUEUED_REQUESTS_KEEP_DAYS,
     RequestQueue,
 )
+from .services.retention import prune_all_chats
 from .services.search import lookup_search_evidence
 from .services.stickers import sync_sticker_packs
 from .services.voice import PiperVoiceReplies
@@ -108,6 +111,19 @@ async def _db_maintenance(db: Database) -> None:
                 )
         except Exception:
             logging.exception("Обслуживание SQLite не удалось")
+        try:
+            removed_messages = await db.run(
+                prune_all_chats,
+                keep_last=HISTORY_KEEP_LAST,
+                retention_days=HISTORY_RETENTION_DAYS,
+            )
+            if removed_messages:
+                logging.info(
+                    "Обслуживание SQLite: удалено %s старых сообщений истории",
+                    removed_messages,
+                )
+        except Exception:
+            logging.exception("Не удалось почистить старую историю сообщений")
 
 
 async def main():

@@ -7,6 +7,7 @@ from typing import Optional
 from aiogram import Bot, types
 from aiogram.types import ReactionTypeEmoji
 
+from ..addressing import fetch_bot_user
 from ..config import WHALE_REACTION_CHANCE
 from ..conversation_cues import DEADPAN_PUNCHLINE, DOUBLE_ENTENDRE
 from ..database import Database
@@ -76,7 +77,12 @@ async def send_sanya_sticker(
         msg = await bot.send_sticker(
             chat_id=chat_id, sticker=stk_row["file_id"], reply_to_message_id=reply_to_id
         )
-        bot_user = await bot.get_me()
+        bot_user = await fetch_bot_user(bot)
+        if bot_user is None:
+            logging.error(
+                f"Ошибка отправки стикера в чат {chat_id}: не получены данные бота"
+            )
+            return False
         await db.run(
             Repository.save_message,
             chat_id,

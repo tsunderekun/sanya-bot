@@ -93,6 +93,10 @@ SESSION_IDLE_HOURS = float(os.getenv("SESSION_IDLE_HOURS", "6"))
 MAX_CONTEXT_CHARS = max(1, min(14000, int(os.getenv("MAX_CONTEXT_CHARS", "14000"))))
 # Сколько дней хранить отметки об обработанных Telegram-сообщениях.
 PROCESSED_MESSAGES_TTL_DAYS = int(os.getenv("PROCESSED_MESSAGES_TTL_DAYS", "7"))
+# Retention истории: сколько последних сообщений на чат хранить в messages.
+HISTORY_KEEP_LAST = max(1, int(os.getenv("HISTORY_KEEP_LAST", "5000")))
+# Опционально: удалять сообщения старше N дней сверх лимита (0 — выключено).
+HISTORY_RETENTION_DAYS = max(0, int(os.getenv("HISTORY_RETENTION_DAYS", "0")))
 MAX_QUEUE_SIZE = int(os.getenv("MAX_QUEUE_SIZE", "20"))
 USER_COOLDOWN_SECONDS = float(os.getenv("USER_COOLDOWN_SECONDS", "5.0"))
 MAX_PROACTIVE_PER_HOUR = int(os.getenv("MAX_PROACTIVE_PER_HOUR", "0"))
