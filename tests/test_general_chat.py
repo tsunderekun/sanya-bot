@@ -1,3 +1,4 @@
+import json
 import sqlite3
 import tempfile
 import unittest
@@ -15,12 +16,48 @@ from sanya.prompts import (
     TOPIC_GUIDANCE,
     build_system_prompt,
 )
+from sanya.reply_style import ChatReplySettings, ReplyStyle
 from sanya.repository import Repository
 from sanya.schema import initialize
-from sanya.services.chat import process_chat_message
+from sanya.services.chat import (
+    _DirectiveContext,
+    _build_directives,
+    process_chat_message,
+)
 from sanya.services.dialogue_notes import _collect
-from sanya.services.render import CHAT_FAILURE_REPLIES
+from sanya.services.render import CHAT_FAILURE_REPLIES, CHAT_FALLBACK
 from sanya.services.sale_reply import grounded_sale_reply
+
+
+def _directive_context(**overrides):
+    values = dict(
+        chat_id=42,
+        sender_name="Кент",
+        query_text="Привет, как дела?",
+        notes=[],
+        safe=False,
+        mode=Mode.CHAT,
+        style=ReplyStyle(),
+        settings=ChatReplySettings(),
+        voice=None,
+        lore_allowed=True,
+        lore_question=False,
+        lore_requested=False,
+        search_query="",
+        recall=False,
+        insult=False,
+        is_proactive=False,
+        is_called_by_name=False,
+        is_mentioned=False,
+        ocr_text="",
+        force_gpu_query=None,
+        force_search_query=None,
+        rofl=False,
+        evidence_directive="",
+        lexicon_directive="",
+    )
+    values.update(overrides)
+    return _DirectiveContext(**values)
 
 
 class GeneralChatTests(unittest.TestCase):
@@ -105,6 +142,74 @@ class GeneralChatTests(unittest.TestCase):
             ):
                 repo.save_message(chat, msg, None, user, "test", role, "test")
             self.assertEqual(repo.count_user_chat_messages(-100, 42), 1)
+
+    def test_shabbat_regex_requires_word_boundaries_and_keeps_rofl(self):
+        for query in (
+            "какая температура процессора нормальная?",
+            "яркость монитора как убрать?",
+            "сколько оборотов у вентилятора?",
+            "кто автор этой статьи?",
+        ):
+            with self.subTest(query=query):
+                prompt, _, rofl = _build_directives(
+                    _directive_context(query_text=query, rofl=True)
+                )
+                self.assertNotIn("Это вопрос про Шаббат", prompt)
+                self.assertTrue(rofl)
+        prompt, _, rofl = _build_directives(
+            _directive_context(query_text="расскажи про Шаббат", rofl=True)
+        )
+        self.assertIn("Это вопрос про Шаббат", prompt)
+        self.assertFalse(rofl)
+
+    def test_vitya_mentions_ignore_unrelated_words(self):
+        for query in ("витрина и 3070 ti", "витамин и 8700"):
+            with self.subTest(query=query):
+                prompt, _, _ = _build_directives(_directive_context(query_text=query))
+                self.assertNotIn("Palit GamingPro", prompt)
+                self.assertNotIn("не Витькина сборка", prompt)
+        prompt, _, _ = _build_directives(
+            _directive_context(query_text="Витя и 3070 ti")
+        )
+        self.assertIn("Palit GamingPro", prompt)
+        prompt, _, _ = _build_directives(_directive_context(query_text="Витёк и 8700"))
+        self.assertIn("не Витькина сборка", prompt)
+
+    def test_phone_fact_only_for_questions_about_sanya_phone(self):
+        for query in (
+            "мой телефон Xiaomi перестал заряжаться",
+            "у меня телефон Xiaomi перестал заряжаться",
+        ):
+            with self.subTest(query=query):
+                prompt, _, _ = _build_directives(_directive_context(query_text=query))
+                self.assertNotIn("Это S23 Ultra", prompt)
+        for query in (
+            "что у тебя с телефоном?",
+            "твой телефон ещё живой?",
+            "какой у тебя телефон?",
+            "твоя трубка ещё работает?",
+        ):
+            with self.subTest(query=query):
+                prompt, _, _ = _build_directives(_directive_context(query_text=query))
+                self.assertIn("Это S23 Ultra", prompt)
+
+    def test_personal_directives_are_not_added_in_code_or_prompt_modes(self):
+        for mode in (Mode.CODE, Mode.PROMPT):
+            with self.subTest(mode=mode):
+                prompt, _, _ = _build_directives(
+                    _directive_context(
+                        mode=mode,
+                        query_text=(
+                            "сколько тебе лет, где работаешь, в офисе, "
+                            "Витя 3070 ti, мой телефон"
+                        ),
+                    )
+                )
+                self.assertNotIn("Тебе 26", prompt)
+                self.assertNotIn("нигде не работаешь", prompt)
+                self.assertNotIn("Не офисный айтишник", prompt)
+                self.assertNotIn("Palit GamingPro", prompt)
+                self.assertNotIn("Это S23 Ultra", prompt)
 
     def test_avito_alone_does_not_pull_unrelated_hardware_lore(self):
         repo = SimpleNamespace(
@@ -539,6 +644,171 @@ class ChatContextTests(unittest.IsolatedAsyncioTestCase):
                     await process_chat_message(message, bot, db=db, llm=llm)
                 llm.generate.assert_not_awaited()
                 self.assertEqual(send.await_args.args[3], disk_answer)
+
+    async def test_prompt_command_does_not_return_bare_dictionary_definition(self):
+        raw = "Positive prompt: a cat on a sofa\nNegative prompt: blurry, text"
+        with tempfile.TemporaryDirectory() as root:
+            async with Database(Path(root) / "prompt.db") as db:
+                bot = SimpleNamespace(get_me=AsyncMock(return_value=SimpleNamespace(
+                    id=9, username="ponyeb228_bot",
+                )))
+                llm = SimpleNamespace(generate=AsyncMock(return_value=raw))
+                message = SimpleNamespace(
+                    chat=SimpleNamespace(id=1, type="private"), message_id=2,
+                    from_user=SimpleNamespace(id=42, username="kent"),
+                    text="/prompt жодик",
+                    caption=None, photo=None, sticker=None, reply_to_message=None,
+                )
+                with (
+                    patch("sanya.services.chat.send_burst_messages", AsyncMock(return_value=[3])) as send,
+                    patch("sanya.services.chat.keep_typing", AsyncMock()),
+                ):
+                    await process_chat_message(
+                        message, bot, force_generation=(Mode.PROMPT, "жодик"),
+                        db=db, llm=llm,
+                    )
+                llm.generate.assert_awaited()
+                sent = send.await_args.args[3]
+                self.assertNotEqual(sent, "жодик — HDD")
+                self.assertIn("a cat on a sofa", sent)
+
+    async def test_code_system_prompt_has_no_personal_directives(self):
+        code = "```python\ndef inventory(items):\n    return len(items)\n```"
+        with tempfile.TemporaryDirectory() as root:
+            async with Database(Path(root) / "code.db") as db:
+                bot = SimpleNamespace(get_me=AsyncMock(return_value=SimpleNamespace(
+                    id=9, username="ponyeb228_bot",
+                )))
+                llm = SimpleNamespace(generate=AsyncMock(return_value=code))
+                message = SimpleNamespace(
+                    chat=SimpleNamespace(id=1, type="private"), message_id=2,
+                    from_user=SimpleNamespace(id=42, username="kent"),
+                    text="Python: учёт компьютеров в офисе, сколько тебе лет",
+                    caption=None, photo=None, sticker=None, reply_to_message=None,
+                )
+                with (
+                    patch("sanya.services.chat.send_burst_messages", AsyncMock(return_value=[3])) as send,
+                    patch("sanya.services.chat.keep_typing", AsyncMock()),
+                ):
+                    await process_chat_message(
+                        message, bot,
+                        force_generation=(Mode.CODE, message.text),
+                        db=db, llm=llm,
+                    )
+                system_prompt = llm.generate.await_args.kwargs["system_prompt"].casefold()
+                self.assertNotIn("нигде не работа", system_prompt)
+                self.assertNotIn("не офисный айтишник", system_prompt)
+                self.assertNotIn("тебе 26", system_prompt)
+                self.assertIn("def inventory", send.await_args.args[3])
+
+    async def test_lore_question_in_reply_keeps_thread_context(self):
+        with tempfile.TemporaryDirectory() as root:
+            async with Database(Path(root) / "lore.db") as db:
+                bot = SimpleNamespace(get_me=AsyncMock(return_value=SimpleNamespace(
+                    id=9, username="ponyeb228_bot",
+                )))
+                llm = SimpleNamespace(
+                    generate=AsyncMock(return_value="Колян — свой кент со времён колледжа")
+                )
+                message = SimpleNamespace(
+                    chat=SimpleNamespace(id=-100, type="supergroup"), message_id=2,
+                    from_user=SimpleNamespace(id=42, username="kent"),
+                    text="Спермер, кто такой Колян?",
+                    caption=None, photo=None, sticker=None,
+                    reply_to_message=SimpleNamespace(
+                        message_id=999,
+                        from_user=SimpleNamespace(id=43, username="other", first_name="Other"),
+                        text="Колян вроде с RTX 3060",
+                        photo=None, sticker=None,
+                    ),
+                )
+                with (
+                    patch("sanya.services.chat.send_burst_messages", AsyncMock(return_value=[3])),
+                    patch("sanya.services.chat.keep_typing", AsyncMock()),
+                ):
+                    await process_chat_message(message, bot, db=db, llm=llm)
+                turns = llm.generate.await_args.args[0]
+                content = "\n".join(turn["content"] for turn in turns)
+                self.assertIn("Контекст реплая", content)
+                self.assertIn("Колян вроде с RTX 3060", content)
+                self.assertIn("Лор о кенте Nikolay", content)
+                system_prompt = llm.generate.await_args.kwargs["system_prompt"]
+                self.assertIn("Главный источник — сохранённые заметки", system_prompt)
+
+    async def test_typed_empty_reply_falls_back_to_text_when_sticker_not_sent(self):
+        raw = json.dumps(
+            {"text": "", "sticker": "😁", "reaction": "", "end": True},
+            ensure_ascii=False,
+        )
+        with tempfile.TemporaryDirectory() as root:
+            async with Database(Path(root) / "typed.db") as db:
+                bot = SimpleNamespace(
+                    get_me=AsyncMock(return_value=SimpleNamespace(
+                        id=9, username="ponyeb228_bot",
+                    )),
+                    send_message=AsyncMock(),
+                )
+                llm = SimpleNamespace(generate=AsyncMock(return_value=raw))
+                message = SimpleNamespace(
+                    chat=SimpleNamespace(id=42, type="private"), message_id=2,
+                    from_user=SimpleNamespace(id=42, username="kent"),
+                    text="ну и денёк", caption=None, photo=None, sticker=None,
+                    reply_to_message=None, react=AsyncMock(),
+                )
+                send_burst = AsyncMock(side_effect=[[], [77]])
+                with (
+                    patch("sanya.services.chat.typed_output_enabled", return_value=True),
+                    patch("sanya.services.chat.keep_typing", AsyncMock()),
+                    patch("sanya.services.chat.send_burst_messages", send_burst),
+                    patch(
+                        "sanya.services.chat.send_sanya_sticker",
+                        AsyncMock(return_value=False),
+                    ),
+                    patch("sanya.services.chat.automatic_sticker", return_value=True),
+                    patch(
+                        "sanya.services.chat.safe_mode",
+                        AsyncMock(return_value=False),
+                    ),
+                ):
+                    await process_chat_message(message, bot, db=db, llm=llm)
+                self.assertEqual(len(send_burst.await_args_list), 2)
+                self.assertEqual(send_burst.await_args.args[3], CHAT_FALLBACK)
+                rows = await db.run(Repository.get_dialogue_rows, 42, 42, 1000)
+                self.assertEqual(rows[-1]["role"], "assistant")
+                self.assertEqual(rows[-1]["content"], CHAT_FALLBACK)
+
+    async def test_llm_technical_error_is_sent_but_not_saved_to_history(self):
+        for error in (
+            "Там сетка антон походу\nПусть сначала сетка очухается",
+            "Запрос целиком не влезает\nКинь его частями тогда",
+        ):
+            with self.subTest(error=error):
+                with tempfile.TemporaryDirectory() as root:
+                    async with Database(Path(root) / "error.db") as db:
+                        bot = SimpleNamespace(get_me=AsyncMock(return_value=SimpleNamespace(
+                            id=9, username="ponyeb228_bot",
+                        )))
+                        llm = SimpleNamespace(generate=AsyncMock(return_value=error))
+                        message = SimpleNamespace(
+                            chat=SimpleNamespace(id=42, type="private"), message_id=2,
+                            from_user=SimpleNamespace(id=42, username="kent"),
+                            text="ну и денёк", caption=None, photo=None,
+                            sticker=None, reply_to_message=None,
+                        )
+                        with (
+                            patch(
+                                "sanya.services.chat.send_burst_messages",
+                                AsyncMock(return_value=[3]),
+                            ) as send,
+                            patch("sanya.services.chat.keep_typing", AsyncMock()),
+                        ):
+                            await process_chat_message(message, bot, db=db, llm=llm)
+                        self.assertIn("сетка антон" if "сетка" in error else "не влезает", send.await_args.args[3])
+                        rows = await db.run(Repository.get_dialogue_rows, 42, 42, 1000)
+                        self.assertTrue(all(row["role"] != "assistant" for row in rows))
+                        self.assertFalse(
+                            any(error in row["content"] for row in rows)
+                        )
 
     def test_sale_replies_match_only_supported_questions(self):
         unknown = "спермер когда хуйню за 4к кебекам сливать на авито?"

@@ -101,6 +101,42 @@ def last_content(messages: list[dict[str, object]], role: str) -> str:
     return ""
 
 
+def record_to_messages(record: dict[str, object]) -> dict[str, object]:
+    """Normalize a dataset row to the ``messages`` format.
+
+    Accepts rows that already have a ``messages`` list, as well as the
+    ``prompt``/``completion`` rows written by ``export_telegram_sft.py``.
+    In the latter case the first paragraph before ``\\n\\n`` becomes the
+    system message and the rest becomes the user message; without the
+    separator the whole prompt is the user message.
+    """
+    messages = record.get("messages")
+    if isinstance(messages, list):
+        return record
+    prompt = record.get("prompt")
+    completion = record.get("completion")
+    if isinstance(prompt, str) and isinstance(completion, str):
+        normalized: list[dict[str, object]] = []
+        system, separator, user = prompt.partition("\n\n")
+        if separator:
+            normalized.append({"role": "system", "content": system})
+            normalized.append({"role": "user", "content": user})
+        else:
+            normalized.append({"role": "user", "content": prompt})
+        normalized.append({"role": "assistant", "content": completion})
+        converted = {
+            key: value
+            for key, value in record.items()
+            if key not in ("prompt", "completion")
+        }
+        converted["messages"] = normalized
+        return converted
+    raise ValueError(
+        "unsupported record format: expected a 'messages' list "
+        "or string 'prompt' and 'completion'"
+    )
+
+
 def is_sanya(record: dict[str, object], marker: str) -> bool:
     messages = record.get("messages")
     if not isinstance(messages, list):
@@ -160,9 +196,9 @@ def filter_records(
     instructions: list[dict[str, object]] = []
 
     for record in records:
+        record = record_to_messages(record)
         messages = record.get("messages")
-        if not isinstance(messages, list):
-            continue
+        assert isinstance(messages, list)
         if not is_sanya(record, options.sanya_marker):
             stats.instruction_rows += 1
             instructions.append(record)
@@ -261,7 +297,10 @@ def load_records(path: Path) -> list[dict[str, object]]:
             raise ValueError(f"{path.name}:{number}: invalid JSON: {exc}") from exc
         if not isinstance(record, dict):
             raise ValueError(f"{path.name}:{number}: must be a JSON object")
-        records.append(record)
+        try:
+            records.append(record_to_messages(record))
+        except ValueError as exc:
+            raise ValueError(f"{path.name}:{number}: {exc}") from exc
     return records
 
 
@@ -304,6 +343,13 @@ def main(argv: list[str] | None = None) -> int:
         f"duplicate={stats.dropped_duplicate}"
     )
     print(f"completion chars: {stats.as_dict()['completion_chars']}")
+
+    if not filtered:
+        print(
+            "error: no records left after filtering; refusing to write empty output",
+            file=sys.stderr,
+        )
+        return 1
 
     if args.dry_run:
         return 0

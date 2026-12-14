@@ -73,6 +73,7 @@ class RequestQueue:
         self._db = db
         self._search_slots = asyncio.Semaphore(2)
         self._search_tasks: set[asyncio.Task[SearchEvidence]] = set()
+        self._queued_messages: dict[tuple[int, int], float] = {}
         self._last_request: dict[int, float] = {}
         self.last_proactive: dict[int, float] = {}
         self.proactive_history: dict[int, list[float]] = {}
@@ -108,9 +109,31 @@ class RequestQueue:
             task.add_done_callback(self._search_tasks.discard)
             kwargs["prefetched_search"] = task
         self._queue.put_nowait(Request(message, enqueued_at=now, **kwargs))
+        self._remember_queued(message, now)
         if limited:
             self._last_request[uid] = now
         return EnqueueResult.ACCEPTED
+
+    def _remember_queued(self, message: Message, now: float) -> None:
+        """Keep recent accepted message ids so the middleware can leave them pending."""
+        chat = getattr(message, "chat", None)
+        chat_id = getattr(chat, "id", None)
+        message_id = getattr(message, "message_id", None)
+        if chat_id is None or not message_id:
+            return
+        self._queued_messages[(chat_id, message_id)] = now
+        if len(self._queued_messages) <= 1024:
+            return
+        cutoff = now - 3600
+        for key, queued_at in list(self._queued_messages.items()):
+            if queued_at < cutoff:
+                del self._queued_messages[key]
+        while len(self._queued_messages) > 1024:
+            oldest = min(self._queued_messages, key=self._queued_messages.get)
+            del self._queued_messages[oldest]
+
+    def is_queued(self, chat_id: int, message_id: int) -> bool:
+        return (chat_id, message_id) in self._queued_messages
 
     async def _prefetch(
         self, search: Callable[[str], Awaitable[SearchEvidence]], query: str
@@ -153,11 +176,18 @@ class RequestQueue:
             self._queue.task_done()
             if predicate(item):
                 dropped += 1
+                self._cancel_prefetch(item)
             else:
                 kept.append(item)
         for item in kept:
             self._queue.put_nowait(item)
         return dropped
+
+    @staticmethod
+    def _cancel_prefetch(item: Request) -> None:
+        task = item.prefetched_search
+        if task is not None and not task.done():
+            task.cancel()
 
     def drop_chat(self, chat_id: int) -> int:
         return self.drop(lambda item: item.message.chat.id == chat_id)
@@ -172,6 +202,24 @@ class RequestQueue:
             )
 
         return self.drop(match)
+
+    def drop_user_everywhere(self, user_id: int) -> int:
+        def match(item: Request) -> bool:
+            author = getattr(item.message, "from_user", None)
+            return author is not None and author.id == user_id
+
+        return self.drop(match)
+
+    async def drain(self, timeout: float | None = None) -> bool:
+        """Wait for already accepted requests; False if the timeout expired."""
+        if timeout is None:
+            await self._queue.join()
+            return True
+        try:
+            await asyncio.wait_for(self._queue.join(), timeout=timeout)
+            return True
+        except asyncio.TimeoutError:
+            return False
 
     async def work(self, process):
         while True:

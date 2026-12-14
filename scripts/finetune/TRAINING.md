@@ -110,6 +110,13 @@ python -m scripts.finetune.filter_sft \
   --input train-mixed.jsonl --output train-mixed-filtered.jsonl
 ```
 
+`filter_sft.py` понимает оба формата данных — и `messages`, и
+`prompt`/`completion` от `export_telegram_sft.py`: строковый `prompt`
+разбивается по первому `\n\n` на system и user, а если разделителя нет,
+целиком становится user; `completion` — assistant. На выходе всегда
+`messages`. Записи без поддерживаемого формата — ошибка с номером строки
+и кодом 1; пустой результат фильтрации тоже даёт код 1 и не пишет файл.
+
 `val.jsonl` и `test.jsonl` в этом пайплайне не используются для early
 stopping: цикла оценки здесь нет. Это отложенные срезы для ручной проверки
 генераций после обучения.

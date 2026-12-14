@@ -259,7 +259,7 @@ ADMIN_IDS={admin_id}
 
 # Длина сохраняемой истории контекста
 MAX_HISTORY_LENGTH=25
-MAX_CONTEXT_CHARS=22000
+MAX_CONTEXT_CHARS=14000
 
 # Настройки прокси (оставь пустым, если Telegram работает напрямую)
 TELEGRAM_PROXY={proxy}

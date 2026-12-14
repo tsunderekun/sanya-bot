@@ -41,7 +41,16 @@ class IdempotencyMiddleware(BaseMiddleware):
 
         await db.run(Repository.mark_message_processed, chat_id, message_id)
         try:
-            return await handler(event, data)
+            result = await handler(event, data)
         except BaseException:
             await db.run(Repository.unmark_message_processed, chat_id, message_id)
             raise
+        requests = data.get("requests")
+        queued = False
+        if requests is not None:
+            is_queued = getattr(requests, "is_queued", None)
+            if callable(is_queued):
+                queued = bool(is_queued(chat_id, message_id))
+        if not queued:
+            await db.run(Repository.mark_message_completed, chat_id, message_id)
+        return result

@@ -12,6 +12,7 @@ from scripts.finetune.filter_sft import (
     build_parser,
     filter_records,
     main,
+    record_to_messages,
 )
 
 SYSTEM = "Ты — Саня, участник чата."
@@ -191,3 +192,111 @@ def test_cli_reports_bad_json(tmp_path: Path, capsys: pytest.CaptureFixture[str]
 
     assert code == 1
     assert "invalid JSON" in capsys.readouterr().err
+
+
+def prompt_completion(
+    completion: str,
+    prompt: str = f"{SYSTEM}\n\n{LONG_USER}",
+) -> dict[str, object]:
+    return {"prompt": prompt, "completion": completion}
+
+
+def test_converts_prompt_completion_rows() -> None:
+    records = [
+        prompt_completion("Бля"),
+        prompt_completion("Проверь драйвер, у меня так же было, потом картридж сдох"),
+    ]
+
+    kept, stats = filter_records(records, FilterOptions())
+
+    assert stats.sanya_rows == 2
+    assert stats.dropped_short_completion == 1
+    assert stats.kept_sanya == 1
+    assert len(kept) == 1
+    assert "prompt" not in kept[0]
+    assert "completion" not in kept[0]
+    messages = kept[0]["messages"]
+    assert messages[0] == {"role": "system", "content": SYSTEM}
+    assert messages[1] == {"role": "user", "content": LONG_USER}
+    assert messages[2]["content"] == (
+        "Проверь драйвер, у меня так же было, потом картридж сдох"
+    )
+
+
+def test_prompt_without_separator_becomes_user_only() -> None:
+    converted = record_to_messages(prompt_completion("ответ", prompt="просто промпт"))
+
+    assert converted["messages"] == [
+        {"role": "user", "content": "просто промпт"},
+        {"role": "assistant", "content": "ответ"},
+    ]
+
+
+def test_unsupported_record_format_raises() -> None:
+    with pytest.raises(ValueError, match="unsupported record format"):
+        filter_records([{"foo": "bar"}], FilterOptions())
+
+
+def test_cli_reports_unsupported_record(tmp_path: Path, capsys: pytest.CaptureFixture[str]) -> None:
+    source = tmp_path / "in.jsonl"
+    output = tmp_path / "out.jsonl"
+    rows = [
+        sanya("Проверь драйвер, у меня так же было, потом картридж сдох"),
+        {"foo": "bar"},
+    ]
+    source.write_text(
+        "\n".join(json.dumps(row, ensure_ascii=False) for row in rows) + "\n",
+        encoding="utf-8",
+    )
+
+    code = main(["--input", str(source), "--output", str(output)])
+
+    err = capsys.readouterr().err
+    assert code == 1
+    assert "in.jsonl:2" in err
+    assert "unsupported record format" in err
+    assert not output.exists()
+
+
+def test_cli_fails_on_empty_filtered_output(
+    tmp_path: Path, capsys: pytest.CaptureFixture[str]
+) -> None:
+    source = tmp_path / "in.jsonl"
+    output = tmp_path / "out.jsonl"
+    rows = [sanya("Бля"), prompt_completion("Бля")]
+    source.write_text(
+        "\n".join(json.dumps(row, ensure_ascii=False) for row in rows) + "\n",
+        encoding="utf-8",
+    )
+
+    code = main(["--input", str(source), "--output", str(output)])
+
+    captured = capsys.readouterr()
+    assert code == 1
+    assert "no records left after filtering" in captured.err
+    assert not output.exists()
+
+
+def test_cli_accepts_prompt_completion_file(
+    tmp_path: Path, capsys: pytest.CaptureFixture[str]
+) -> None:
+    source = tmp_path / "in.jsonl"
+    output = tmp_path / "out.jsonl"
+    rows = [
+        prompt_completion("Бля"),
+        prompt_completion("Проверь драйвер, у меня так же было, потом картридж сдох"),
+    ]
+    source.write_text(
+        "\n".join(json.dumps(row, ensure_ascii=False) for row in rows) + "\n",
+        encoding="utf-8",
+    )
+
+    code = main(["--input", str(source), "--output", str(output)])
+
+    captured = capsys.readouterr()
+    assert code == 0, captured.err
+    written = [json.loads(line) for line in output.read_text(encoding="utf-8").splitlines()]
+    assert len(written) == 1
+    assert written[0]["messages"][-1]["content"] == (
+        "Проверь драйвер, у меня так же было, потом картридж сдох"
+    )

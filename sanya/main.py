@@ -55,6 +55,8 @@ from .services.search import lookup_search_evidence
 from .services.stickers import sync_sticker_packs
 from .services.voice import PiperVoiceReplies
 
+SHUTDOWN_DRAIN_TIMEOUT_SECONDS = 30.0
+
 
 def build_dispatcher() -> Dispatcher:
     dp = Dispatcher()
@@ -173,6 +175,7 @@ async def main():
                 image_generation=image_generation,
             )
         finally:
+            await requests.drain(timeout=SHUTDOWN_DRAIN_TIMEOUT_SECONDS)
             worker.cancel()
             sync.cancel()
             maintenance.cancel()

@@ -39,3 +39,6 @@ extract_*.py
 *HANDOFF*.md
 LORE_REVIEW.md
 TASK_*.md
+
+# Graphify output
+graphify-out/

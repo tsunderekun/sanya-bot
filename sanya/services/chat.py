@@ -143,6 +143,21 @@ _VITYA_MENTION = re.compile(
     r"(?<!\w)(?:витя|витёк|витек|витька|витьку|витьком|витьке|вити|вите|витю)(?!\w)",
     re.I,
 )
+_SANYA_PHONE_QUESTION = re.compile(
+    r"(?i)(?:s23\s*ultra|s23у|галакс\w*|"
+    r"твой\s+телефон|твоя\s+трубка|"
+    r"что\s+у\s+тебя\s+с\s+(?:телефоном|трубкой)|"
+    r"какой\s+(?:у\s+тебя\s+)?телефон|"
+    r"у\s+тебя\s+(?:телефон|трубка))",
+)
+_LLM_TECH_ERROR_PREFIXES = (
+    "Там сетка антон походу",
+    "Запрос целиком не влезает",
+)
+
+
+def _is_llm_tech_error(text: str) -> bool:
+    return text.lstrip().startswith(_LLM_TECH_ERROR_PREFIXES)
 _OWN_HARDWARE_QUESTION = re.compile(
     r"(?:x99|х99|x79|х79|2690v4|(?<!\d)2690(?!\d)|s23\s*ultra|\bultra\b|"
     r"\bкит\w*\b[^\n]{0,40}(?:x99|х99|2690)|"
@@ -608,16 +623,17 @@ async def process_chat_message(
                 bot, chat_id, message.message_id, text, is_detailed=detailed,
                 **({"compact": True} if force_gpu_query else {}),
             )
-        await db.run(
-            Repository.save_chat_answer,
-            chat_id,
-            sent_ids,
-            message.message_id,
-            bot_user.id,
-            f"[Вымысел из режима рофла] {text}"
-            if (rofl if as_rofl is None else as_rofl)
-            else text,
-        )
+        if not _is_llm_tech_error(text):
+            await db.run(
+                Repository.save_chat_answer,
+                chat_id,
+                sent_ids,
+                message.message_id,
+                bot_user.id,
+                f"[Вымысел из режима рофла] {text}"
+                if (rofl if as_rofl is None else as_rofl)
+                else text,
+            )
         return sent_ids
 
     lore_allowed = (
@@ -836,10 +852,12 @@ async def process_chat_message(
                     bot_user.id, "",
                 )
     sent = delivered if detailed else await send_answer(result, sent_ids=voice_ids)
+    sticker_sent = False
     if explicit_sticker and not safe and not suppress_auto_sticker and emoji:
         # The model chose this sticker itself: deliver it at most once, even
         # when the random auto-sticker chance is zero.
-        await send_sanya_sticker(bot, chat_id, emoji=emoji, db=db)
+        sticker_sent = await send_sanya_sticker(bot, chat_id, emoji=emoji, db=db)
+    reaction_sent = False
     if reaction and not safe:
         try:
             await asyncio.wait_for(
@@ -848,6 +866,18 @@ async def process_chat_message(
             )
         except Exception:
             logging.debug("Telegram reaction unavailable: %s", reaction)
+        else:
+            reaction_sent = True
+    if (
+        not result.strip()
+        and not sent
+        and not sticker_sent
+        and not reaction_sent
+        and not voice_ids
+    ):
+        # A typed reply that only carried a sticker/reaction must not vanish
+        # when the action could not be delivered.
+        sent = await send_answer(CHAT_FALLBACK)
     if (
         not safe
         and sent
@@ -1405,11 +1435,13 @@ def _build_directives(ctx: _DirectiveContext) -> tuple[str, bool, bool]:
     lexicon_directive = ctx.lexicon_directive
 
     directives = []
+    personal = mode not in (Mode.CODE, Mode.PROMPT)
     if chat_id < 0:
-        directives.append(GROUP_CHAT_GUIDANCE)
+        if personal:
+            directives.append(GROUP_CHAT_GUIDANCE)
         if re.search(r"[\d_]", sender_name):
             directives.append(HANDLE_NAME_GUIDANCE)
-    if re.search(
+    if personal and re.search(
         r"(?i)(?:почему|зачем|чего).{0,30}меня.{0,20}Сан(?:ей|ёй)|не\s+называй\s+меня\s+Сан",
         query_text,
     ):
@@ -1417,9 +1449,9 @@ def _build_directives(ctx: _DirectiveContext) -> tuple[str, bool, bool]:
             "Собеседник — не Саня. Саня — это ты. Ответь ровно: "
             "«Сорян, больше не буду». Ничего не добавляй."
         )
-    if re.search(r"(?i)сколько\s+тебе\s+лет|твой\s+возраст", query_text):
+    if personal and re.search(r"(?i)сколько\s+тебе\s+лет|твой\s+возраст", query_text):
         directives.append("Тебе 26. Ответь ровно «26», без шуток и вопросов.")
-    if re.search(
+    if personal and re.search(
         r"(?i)где\s+работаешь|кем\s+работаешь|в\s+офисе|твоя\s+работа",
         query_text,
     ):
@@ -1428,39 +1460,37 @@ def _build_directives(ctx: _DirectiveContext) -> tuple[str, bool, bool]:
             "перекупство (телефоны, платы, Авито). Не офисный айтишник. "
             "Ответь прямо, без вопросов."
         )
-    if _X99_HARDWARE.search(query_text):
+    if personal and _X99_HARDWARE.search(query_text):
         directives.append(
             "По X99/2690: это LGA 2011-3, не AM4/AM5; кит X99 + 2690v4 + "
             "32 ГБ DDR4 за 4к — норм, если чипсет живой; у него чипсет был "
             "полумёртвый, потом ушёл за 15к. Обязательно назови 2690v4 и X99 "
             "явно, не отвечай общими словами про процессоры."
         )
-    if re.search(r"(?i)спермер", query_text):
+    if personal and re.search(r"(?i)спермер", query_text):
         directives.append(
             "Спермер — это ты, Саня, а не Витя. Ответь прямо, без вопросов."
         )
-    if re.search(r"(?i)вит\w*", query_text) and re.search(
+    if personal and _VITYA_MENTION.search(query_text) and re.search(
         r"(?i)3070\s*ti", query_text
     ):
         directives.append(
             "У Вити Palit GamingPro 3070 Ti, ~290 Вт — это подтверждено. "
             "Ответь прямо, без сомнений."
         )
-    if re.search(r"(?i)вит\w*", query_text) and re.search(
+    if personal and _VITYA_MENTION.search(query_text) and re.search(
         r"(?i)8700", query_text
     ):
         directives.append(
             "8700 — не Витькина сборка, а кит/мутант по касательной. "
             "Не приписывай её Вите."
         )
-    if re.search(
-        r"(?i)мой\s+телефон|твой\s+телефон|что\s+с\s+телефоном", query_text
-    ):
+    if personal and _SANYA_PHONE_QUESTION.search(query_text):
         directives.append(
             "Это S23 Ultra: крышка отвалилась, стекло бил, акум ниже 25% "
             "умирает; свою не продал, чинит и перекупает битые."
         )
-    if lore_question:
+    if personal and lore_question:
         directives.append(
             "Тебя спросили про сохранённый лор или память. Ответь живым голосом Сани, но по справочным заметкам, "
             "а не по выдумкам или непроверенным репликам из истории. Не подставляй соседнюю запись вместо ответа. "
@@ -1472,18 +1502,18 @@ def _build_directives(ctx: _DirectiveContext) -> tuple[str, bool, bool]:
             directives.append(
                 "Перескажи лор нейтрально. Опусти оскорбительные и откровенные подробности, не цитируй мат."
             )
-    if re.search(r"(?i)жидкер", query_text):
+    if personal and re.search(r"(?i)жидкер", query_text):
         directives.append(
             "Речь о Жидкере (Женя), не о Вите. Обязательно назови его по имени "
             "и ответь про микрот или сервер."
         )
-    if re.search(
+    if personal and re.search(
         r"(?i)(?:3070|4060|3060|видюх|видеокарт)", query_text
     ) and re.search(r"(?i)что\s+лучше|взять|брать", query_text):
         directives.append(
             "Ответь по делу, что взять, без отказа и без лекции. Одно-два предложения."
         )
-    if re.search(r"(?i)принтер", query_text):
+    if personal and re.search(r"(?i)принтер", query_text):
         if re.search(
             r"(?i)что\s+делать|как\s+починить|почему|не\s+печатает", query_text
         ):
@@ -1497,13 +1527,17 @@ def _build_directives(ctx: _DirectiveContext) -> tuple[str, bool, bool]:
                 "не советуй ремонт."
             )
     shabbat_question = bool(
-        re.search(
-            r"(?i)шаббат|шабат|израил|евре|синагог|тора|талмуд", query_text
-        )
-        or (
-            re.search(r"(?i)суббот\w*", query_text)
-            and re.search(r"(?i)лифт\w*", query_text)
-            and "?" in query_text
+        personal
+        and (
+            re.search(
+                r"(?i)(?<!\w)(?:шаббат\w*|шабат\w*|израил\w*|евре\w*|синагог\w*|тор[аыуе]|талмуд\w*)(?!\w)",
+                query_text,
+            )
+            or (
+                re.search(r"(?i)суббот\w*", query_text)
+                and re.search(r"(?i)лифт\w*", query_text)
+                and "?" in query_text
+            )
         )
     )
     if shabbat_question:
@@ -1514,11 +1548,11 @@ def _build_directives(ctx: _DirectiveContext) -> tuple[str, bool, bool]:
             "часто переводят в шаббатний режим: они останавливаются на каждом "
             "этаже, чтобы не нажимать кнопки. Не проси телефон и не шути про хлам."
         )
-    elif re.search(r"(?i)суббота\s+у\s+лифта\s+выходная", query_text):
+    elif personal and re.search(r"(?i)суббота\s+у\s+лифта\s+выходная", query_text):
         directives.append(
             "Подхвати бытовую шутку про лифт и субботу; не уходи в диагностику."
         )
-    if re.search(r"(?i)кто\s+я\b", query_text):
+    if personal and re.search(r"(?i)кто\s+я\b", query_text):
         author_note = next(
             (note for note in notes if note.startswith("Лор о собеседнике")), ""
         )
@@ -1531,7 +1565,7 @@ def _build_directives(ctx: _DirectiveContext) -> tuple[str, bool, bool]:
                 "Ответь про собеседника по заметкам; если в заметках есть факт, "
                 "назови его. Не говори, что ничего нет."
             )
-    if re.search(r"(?i)rtx\s*3070|3070", query_text) and re.search(
+    if personal and re.search(r"(?i)rtx\s*3070|3070", query_text) and re.search(
         r"(?i)главн|выдел|что\s+сказать", query_text
     ):
         directives.append(
@@ -1552,22 +1586,22 @@ def _build_directives(ctx: _DirectiveContext) -> tuple[str, bool, bool]:
                 "На явный наезд ответь коротко, без травли и угроз. Если по заметкам это "
                 "близкий кент, можно ответить «долбаеб мой друг» или «иди нахуй»."
             )
-    if is_proactive:
+    if personal and is_proactive:
         directives.append("Вступи в разговор, тебя прямо не тегали.")
-    elif is_called_by_name or is_mentioned:
+    elif personal and (is_called_by_name or is_mentioned):
         directives.append(
             "Тебя позвали. Ответь на сам вопрос, не обсуждай обращение и не представляйся без запроса."
         )
-    if recall:
+    if personal and recall:
         directives.append(
             "Это вопрос о сказанном в этом диалоге. Найди ответ в репликах собеседника "
             "или в исходном сообщении реплая, не в старых ответах Сани. "
             "Ответь коротко и прямо, без подколов, даже если вопрос повторили. "
             "Если нужной реплики нет, скажи, что не видишь её в этом диалоге. Не угадывай."
         )
-    if lexicon_directive:
+    if personal and lexicon_directive:
         directives.append(lexicon_directive)
-    if evidence_directive:
+    if personal and evidence_directive:
         directives.append(evidence_directive)
     code_only = mode is Mode.CODE and bool(_CODE_ONLY.search(query_text))
     if code_only:
@@ -1855,7 +1889,11 @@ async def _collect_notes(ctx: _ReplyContext) -> _CollectedNotes | None:
     rofl = ctx.rofl
 
     notes, lore_question = ([], False)
-    phrase = bare_definition(query_text)
+    phrase = (
+        bare_definition(query_text)
+        if mode is Mode.CHAT and not (force_gpu_query or force_search_query)
+        else None
+    )
     if phrase:
         await send_answer(f"{phrase[0]} — {phrase[1]}", as_rofl=rofl)
         return None
@@ -2397,7 +2435,7 @@ async def _generate_with_retries(
             current,
             notes=[] if force_gpu_query else notes,
             search=search,
-            thread="" if lore_question or force_gpu_query or force_search_query else thread,
+            thread="" if force_gpu_query or force_search_query else thread,
         )
         generation_started = monotonic()
         typed_mode = typed_output_enabled() and mode is Mode.CHAT

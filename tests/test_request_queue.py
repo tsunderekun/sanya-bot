@@ -29,6 +29,97 @@ class RequestQueueTests(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(queue._queue.qsize(), 1)
         self.assertIs(queue._queue.get_nowait().message.chat.id, -200)
 
+    async def test_drop_user_everywhere_removes_only_that_users_items_in_all_chats(self):
+        queue = RequestQueue()
+
+        def make(chat_id, user_id, message_id):
+            return SimpleNamespace(
+                from_user=SimpleNamespace(id=user_id),
+                chat=SimpleNamespace(id=chat_id),
+                message_id=message_id,
+                text="",
+            )
+
+        with patch("sanya.services.queue.USER_COOLDOWN_SECONDS", 0):
+            await queue.enqueue(make(-100, 1, 1))
+            await queue.enqueue(make(-200, 1, 2))
+            await queue.enqueue(make(-300, 2, 3))
+
+        self.assertEqual(queue.drop_user_everywhere(1), 2)
+        self.assertEqual(queue._queue.qsize(), 1)
+        remaining = queue._queue.get_nowait()
+        queue._queue.task_done()
+        self.assertEqual(remaining.message.from_user.id, 2)
+        self.assertEqual(remaining.message.chat.id, -300)
+
+    async def test_drop_cancels_prefetched_search_for_dropped_items(self):
+        started = asyncio.Event()
+        release = asyncio.Event()
+
+        async def lookup(query):
+            started.set()
+            await release.wait()
+            return SearchEvidence("sources", ("https://example.com/item",))
+
+        def make(chat_id, user_id, message_id, text=""):
+            return SimpleNamespace(
+                from_user=SimpleNamespace(id=user_id),
+                chat=SimpleNamespace(id=chat_id),
+                message_id=message_id,
+                text=text,
+            )
+
+        with (
+            patch("sanya.services.queue.USER_COOLDOWN_SECONDS", 0),
+            patch("sanya.services.queue.ADMIN_IDS", set()),
+        ):
+            queue = RequestQueue(search=lookup)
+            kept = make(-100, 1, 1, "keep")
+            dropped = make(-200, 2, 2, "drop")
+            await queue.enqueue(kept)
+            await queue.enqueue(dropped, force_search_query="test")
+            try:
+                await asyncio.wait_for(started.wait(), 2)
+                task = next(iter(queue._search_tasks))
+                self.assertEqual(queue.drop_user_everywhere(2), 1)
+                await asyncio.gather(task, return_exceptions=True)
+                self.assertTrue(task.cancelled())
+                self.assertEqual(queue._queue.qsize(), 1)
+                remaining = queue._queue.get_nowait()
+                queue._queue.task_done()
+                self.assertIs(remaining.message, kept)
+            finally:
+                release.set()
+                await queue.close()
+
+    async def test_drain_waits_for_accepted_requests_with_timeout(self):
+        started = asyncio.Event()
+        release = asyncio.Event()
+        message = SimpleNamespace(
+            from_user=SimpleNamespace(id=1),
+            chat=SimpleNamespace(id=-100),
+            message_id=1,
+            text="",
+        )
+
+        async def process(*, message, **kwargs):
+            started.set()
+            await release.wait()
+
+        queue = RequestQueue()
+        await queue.enqueue(message)
+        worker = asyncio.create_task(queue.work(process))
+        try:
+            await asyncio.wait_for(started.wait(), 2)
+            self.assertFalse(await queue.drain(timeout=0.01))
+            release.set()
+            self.assertTrue(await queue.drain(timeout=2))
+        finally:
+            release.set()
+            worker.cancel()
+            await asyncio.gather(worker, return_exceptions=True)
+            await queue.close()
+
     async def test_queue_marks_done_and_unmarks_failed_requests(self):
         calls = []
 

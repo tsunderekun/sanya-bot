@@ -1,3 +1,4 @@
+import asyncio
 import tempfile
 import unittest
 from datetime import datetime, timezone
@@ -9,6 +10,7 @@ from aiogram.types import Chat, Message, User
 from sanya.database import Database
 from sanya.handlers.idempotency import IdempotencyMiddleware
 from sanya.repository import Repository
+from sanya.services.queue import EnqueueResult, RequestQueue
 
 
 class ProcessedMessagesRepositoryTests(unittest.IsolatedAsyncioTestCase):
@@ -124,6 +126,79 @@ class IdempotencyMiddlewareTests(unittest.IsolatedAsyncioTestCase):
         self.assertTrue(
             await self.db.run(Repository.is_message_processed, 42, 7)
         )
+
+    async def processed_status(self, chat_id, message_id):
+        def lookup(repository):
+            row = repository.connection.execute(
+                "SELECT status FROM processed_messages "
+                "WHERE chat_id = ? AND message_id = ?",
+                (chat_id, message_id),
+            ).fetchone()
+            return row["status"] if row else None
+
+        return await self.db.run(lookup)
+
+    async def test_sync_handler_marks_message_completed(self):
+        queue = RequestQueue()
+        handler = AsyncMock(return_value="ответ")
+        message, data = self.message(), {"db": self.db, "requests": queue}
+
+        self.assertEqual(await self.middleware(handler, message, data), "ответ")
+        self.assertTrue(
+            await self.db.run(Repository.is_message_processed, 42, 7)
+        )
+        self.assertEqual(await self.processed_status(42, 7), "done")
+
+    async def test_queued_message_stays_pending_until_worker_completes(self):
+        queue = RequestQueue(db=self.db)
+
+        async def handler(message, data):
+            self.assertIs(await queue.enqueue(message), EnqueueResult.ACCEPTED)
+            return "поставил"
+
+        message, data = self.message(), {"db": self.db, "requests": queue}
+        self.assertEqual(await self.middleware(handler, message, data), "поставил")
+        self.assertTrue(
+            await self.db.run(Repository.is_message_processed, 42, 7)
+        )
+        self.assertEqual(await self.processed_status(42, 7), "pending")
+
+        worker = asyncio.create_task(queue.work(AsyncMock(return_value=None)))
+        try:
+            await asyncio.wait_for(queue._queue.join(), 2)
+        finally:
+            worker.cancel()
+            await asyncio.gather(worker, return_exceptions=True)
+            await queue.close()
+        self.assertTrue(
+            await self.db.run(Repository.is_message_processed, 42, 7)
+        )
+        self.assertEqual(await self.processed_status(42, 7), "done")
+
+    async def test_queued_message_error_unmarks_after_worker_failure(self):
+        queue = RequestQueue(db=self.db)
+
+        async def handler(message, data):
+            self.assertIs(await queue.enqueue(message), EnqueueResult.ACCEPTED)
+            return "поставил"
+
+        message, data = self.message(), {"db": self.db, "requests": queue}
+        await self.middleware(handler, message, data)
+        self.assertEqual(await self.processed_status(42, 7), "pending")
+
+        failing = AsyncMock(side_effect=RuntimeError("boom"))
+        worker = asyncio.create_task(queue.work(failing))
+        try:
+            with self.assertLogs("sanya.services.queue", level="ERROR"):
+                await asyncio.wait_for(queue._queue.join(), 2)
+        finally:
+            worker.cancel()
+            await asyncio.gather(worker, return_exceptions=True)
+            await queue.close()
+        self.assertFalse(
+            await self.db.run(Repository.is_message_processed, 42, 7)
+        )
+        self.assertIsNone(await self.processed_status(42, 7))
 
     async def test_message_without_db_falls_through(self):
         handler = AsyncMock(return_value="ответ")

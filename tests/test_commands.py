@@ -2,15 +2,22 @@ import asyncio
 import sqlite3
 import unittest
 from contextlib import closing
+from datetime import datetime, timezone
 from types import SimpleNamespace
 from unittest.mock import AsyncMock, MagicMock, patch
 
 from aiogram.enums import ChatType
+from aiogram.types import Chat, Message, User
 
 from sanya.handlers.basic import cmd_clear
 from sanya.handlers.command_args import reply_html_lines
 from sanya.handlers.media import cmd_search
-from sanya.handlers.memory import cmd_delchat, cmd_mydata, cmd_setchat
+from sanya.handlers.memory import (
+    cb_forgetme,
+    cmd_delchat,
+    cmd_mydata,
+    cmd_setchat,
+)
 from sanya.handlers.stickers import pack_name_from_arg
 from sanya.lore import INITIAL_KENTS_PROFILES
 from sanya.repository import Repository
@@ -128,6 +135,47 @@ class CommandTests(unittest.IsolatedAsyncioTestCase):
 
         queue.drop_chat.assert_called_once_with(-1001)
         self.assertIn("снял из очереди 2", self.message.reply.await_args.args[0])
+
+    async def test_forgetme_drops_target_user_across_all_chats_for_both_actions(self):
+        for action, target, deleted_profile in (
+            ("all", 8, True),
+            ("msgs", 7, False),
+        ):
+            with self.subTest(action=action):
+                message = Message(
+                    message_id=1,
+                    date=datetime.now(timezone.utc),
+                    chat=Chat(id=-1001, type="supergroup"),
+                    from_user=User(id=7, is_bot=False, first_name="T"),
+                    text="/forgetme",
+                )
+                query = SimpleNamespace(
+                    data=f"forget:{action}:{target}:7",
+                    from_user=SimpleNamespace(id=7),
+                    message=message,
+                    answer=AsyncMock(),
+                )
+                db = SimpleNamespace(run=AsyncMock(return_value=(3, deleted_profile)))
+                queue = SimpleNamespace(
+                    drop_user_everywhere=MagicMock(return_value=1),
+                    drop_chat=MagicMock(return_value=99),
+                )
+                with (
+                    patch(
+                        "sanya.handlers.memory.check_is_admin",
+                        AsyncMock(return_value=True),
+                    ),
+                    patch.object(Message, "edit_text", AsyncMock()) as edit_text,
+                ):
+                    await cb_forgetme(query, db, queue)
+                edit_text.assert_awaited_once()
+                db.run.assert_awaited_once_with(
+                    Repository.clear_user_data,
+                    target,
+                    delete_profile=deleted_profile,
+                )
+                queue.drop_user_everywhere.assert_called_once_with(target)
+                queue.drop_chat.assert_not_called()
 
     async def test_search_parses_newline_and_reports_queue_rejection(self):
         self.message.text = "/s@ponyeb228_bot\nцены на RTX 3070"

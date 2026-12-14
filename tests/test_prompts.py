@@ -39,6 +39,23 @@ class PromptTests(unittest.TestCase):
         self.assertNotIn("Negative prompt:", chat)
         self.assertNotIn("ZOV", build_system_prompt(Mode.CHAT, "своё мнение"))
 
+    def test_phone_topic_only_for_questions_about_sanya_phone(self):
+        for text in (
+            "мой телефон Xiaomi перестал заряжаться",
+            "у меня телефон Xiaomi перестал заряжаться",
+        ):
+            with self.subTest(text=text):
+                prompt = build_system_prompt(Mode.CHAT, text)
+                self.assertNotIn("Личная трубка Сани — Galaxy S23 Ultra", prompt)
+        for text in (
+            "что у тебя с телефоном?",
+            "какой у тебя телефон?",
+            "твоя трубка живая?",
+        ):
+            with self.subTest(text=text):
+                prompt = build_system_prompt(Mode.CHAT, text)
+                self.assertIn("Личная трубка Сани — Galaxy S23 Ultra", prompt)
+
     def test_chat_prompt_blocks_neural_net_style(self):
         chat = build_system_prompt(Mode.CHAT, "Как сварить рис?")
         detail = build_system_prompt(Mode.DETAIL, "Как сварить рис?")
