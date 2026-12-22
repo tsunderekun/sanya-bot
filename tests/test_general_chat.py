@@ -526,6 +526,35 @@ class ChatContextTests(unittest.IsolatedAsyncioTestCase):
                         search.assert_not_awaited()
                         message.message_id += 1
 
+    async def test_empty_length_reply_retries_without_old_history(self):
+        with tempfile.TemporaryDirectory() as root:
+            async with Database(Path(root) / "empty.db") as db:
+                await db.run(
+                    Repository.save_message, 1, 1, None, 42, "kent", "user",
+                    "Саня, тогда мой ход – e5\n1. e4 e5\nТвой ход за белых?",
+                )
+                message = SimpleNamespace(
+                    chat=SimpleNamespace(id=1, type="private"), message_id=2,
+                    from_user=SimpleNamespace(id=42, username="kent"),
+                    text="Ну ты играешь белых, сделай ход", caption=None,
+                    photo=None, sticker=None, reply_to_message=None,
+                )
+                bot = SimpleNamespace(get_me=AsyncMock(return_value=SimpleNamespace(
+                    id=9, username="ponyeb228_bot",
+                )))
+                llm = SimpleNamespace(generate=AsyncMock(side_effect=["", "Хожу пешкой e4"]))
+                with (
+                    patch("sanya.services.chat.send_burst_messages", AsyncMock(return_value=[])) as send,
+                    patch("sanya.services.chat.keep_typing", AsyncMock()),
+                    patch("sanya.services.chat.lookup_snippets", AsyncMock()),
+                ):
+                    await process_chat_message(message, bot, db=db, llm=llm)
+                first, second = llm.generate.await_args_list
+                self.assertGreater(len(first.args[0]), 1)
+                self.assertEqual(len(second.args[0]), 1)
+                self.assertEqual(second.args[0][0]["role"], "user")
+                self.assertEqual(send.await_args.args[3], "Хожу пешкой e4")
+
     async def test_auto_stickers_roll_once_per_chat_answer_without_model_hint(self):
         with tempfile.TemporaryDirectory() as root:
             async with Database(Path(root) / "stickers.db") as db:

@@ -986,6 +986,10 @@ def _build_retry_correction(
         correction = "Дай законченный ответ без служебных меток."
     if safe:
         correction += " Отвечай дружелюбно, без мата и подколов, не повторяй оскорбления."
+    if not result.strip() and mode in (Mode.CHAT, Mode.DETAIL):
+        # A model stuck in a length loop on a long context returns empty text;
+        # repeat without the old dialogue instead of the same prompt again.
+        deflected = True
     return correction, deflected
 
 
