@@ -210,8 +210,40 @@ class DialogueContextTests(unittest.IsolatedAsyncioTestCase):
             "assistant",
             "Старый смешанный ответ",
         )
-        rows = await self.db.run(Repository.get_dialogue_rows, -100, 42, 3)
-        self.assertEqual([row["content"] for row in rows], ["Старый вопрос"])
+        await self.user_turn(-100, 3, 42, "Новый вопрос")
+        await self.answer(-100, [4], 3, "Новый ответ")
+        rows = await self.db.run(Repository.get_dialogue_rows, -100, 42, 5)
+        self.assertEqual(
+            [row["content"] for row in rows], ["Новый вопрос", "Новый ответ"]
+        )
+
+    async def test_group_timeline_excludes_old_side_chatter_before_bot_turn(self):
+        await self.user_turn(-100, 1, 42, "Поищи новые снежные карты")
+        await self.user_turn(-100, 2, 42, "Данные на Самсунг перенести")
+        await self.user_turn(-100, 3, 42, "А трамплин брать база")
+        await self.user_turn(-100, 4, 42, "Саня, че за Витю?")
+        await self.answer(-100, [5], 4, "Витя-ПК — старый кореш по железу")
+        rows = await self.db.run(Repository.get_dialogue_rows, -100, 42, 6)
+        self.assertEqual(
+            [row["content"] for row in rows],
+            ["Саня, че за Витю?", "Витя-ПК — старый кореш по железу"],
+        )
+
+    async def test_group_timeline_keeps_only_three_trailing_unanswered_remarks(self):
+        await self.user_turn(-100, 1, 42, "Саня, привет")
+        await self.answer(-100, [2], 1, "Здарова")
+        for mid, text in enumerate(("Старая болтовня", "Ещё болтовня", "Карты", "Самсунг", "Трамплин"), start=3):
+            await self.user_turn(-100, mid, 42, text)
+        rows = await self.db.run(Repository.get_dialogue_rows, -100, 42, 8)
+        self.assertEqual(
+            [row["content"] for row in rows],
+            ["Саня, привет", "Здарова", "Карты", "Самсунг", "Трамплин"],
+        )
+
+    async def test_private_timeline_keeps_unanswered_statements(self):
+        await self.user_turn(42, 1, 42, "Мой любимый фильм — Стиляги")
+        rows = await self.db.run(Repository.get_dialogue_rows, 42, 42, 2)
+        self.assertEqual([row["content"] for row in rows], ["Мой любимый фильм — Стиляги"])
 
     async def test_joining_only_loads_ancestors_and_never_merges_timelines(self):
         await self.user_turn(-100, 1, 42, "Отдельный разговор первого")
@@ -281,15 +313,17 @@ class DialogueContextTests(unittest.IsolatedAsyncioTestCase):
         await self.user_turn(-100, 1, 42, "Старый вопрос")
         await self.answer(-100, [2], 1, "Старый ответ")
         await self.user_turn(-100, 3, 42, "Новый вопрос")
+        await self.answer(-100, [4], 3, "Новый ответ")
         await self.db.run(_set_created_at, -100, 1, "2026-01-01 10:00:00")
         await self.db.run(_set_created_at, -100, 2, "2026-01-01 10:00:00")
         await self.db.run(_set_created_at, -100, 3, "2026-01-01 17:00:00")
+        await self.db.run(_set_created_at, -100, 4, "2026-01-01 17:00:00")
         rows = await self.db.run(
-            Repository.get_dialogue_rows, -100, 42, 4, idle_hours=0
+            Repository.get_dialogue_rows, -100, 42, 5, idle_hours=0
         )
         self.assertEqual(
             [row["content"] for row in rows],
-            ["Старый вопрос", "Старый ответ", "Новый вопрос"],
+            ["Старый вопрос", "Старый ответ", "Новый вопрос", "Новый ответ"],
         )
 
     async def test_idle_boundary_does_not_cut_explicit_reply_chain(self):

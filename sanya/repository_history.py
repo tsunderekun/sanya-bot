@@ -175,15 +175,17 @@ class HistoryMixin:
             return branch[::-1]
         # Root turns only. An answer to a reply can contain another participant's
         # words, and must not reappear in the personal timeline outside that branch.
+        # In a group most author messages are side chatter with other people. Keep
+        # solved bot turns plus only a few latest unanswered remarks as current
+        # context; otherwise a 7B model answers every old side remark at once.
         questions = self.connection.execute(
             "SELECT * FROM messages WHERE chat_id = ? AND user_id = ? AND role = 'user' "
             "AND message_id > 0 AND message_id < ? AND COALESCE(reply_to_id, 0) = 0 "
             "AND content != '' ORDER BY message_id DESC, id DESC LIMIT ?",
             (chat_id, user_id, before, limit),
         ).fetchall()
-        rows = []
+        entries = []
         for question in reversed(questions):
-            rows.append(question)
             answer = self.connection.execute(
                 "SELECT * FROM messages WHERE chat_id = ? AND reply_to_id = ? "
                 "AND role = 'assistant' AND scoped_answer = 1 AND content != '' "
@@ -191,6 +193,20 @@ class HistoryMixin:
                 "ORDER BY message_id DESC LIMIT 1",
                 (chat_id, question["message_id"], question["message_id"], before),
             ).fetchone()
+            entries.append((question, answer))
+        if chat_id < 0 and entries:
+            answered = [(question, answer) for question, answer in entries if answer]
+            last_answered = max(
+                (index for index, (_, answer) in enumerate(entries) if answer),
+                default=-1,
+            )
+            trailing = [
+                entry for entry in entries[last_answered + 1 :] if not entry[1]
+            ][-3:]
+            entries = answered + trailing if answered else entries[-3:]
+        rows = []
+        for question, answer in entries:
+            rows.append(question)
             if answer:
                 rows.append(answer)
         rows = sorted(rows, key=lambda row: (row["message_id"], row["id"]))[-limit:]

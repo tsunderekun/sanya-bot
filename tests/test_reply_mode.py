@@ -318,3 +318,9 @@ class ReplyModeTests(unittest.IsolatedAsyncioTestCase):
     def test_code_and_plain_prompts_keep_their_contracts(self):
         self.assertNotIn(ROFL_PROMPT, build_system_prompt(Mode.CODE, "код", rofl=True))
         self.assertNotIn(ROFL_PROMPT, build_system_prompt(Mode.CHAT, "привет"))
+        for rule in (
+            "Отвечай только на последнюю реплику",
+            "не склеивай несколько тем",
+            "Не приплетай трубку, кота, кентов и словарь",
+        ):
+            self.assertIn(rule, ROFL_PROMPT)
