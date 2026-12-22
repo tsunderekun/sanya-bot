@@ -9,6 +9,7 @@ from .config import (
 from .lore import DEFAULT_STICKER_PACKS, INITIAL_KENTS_PROFILES
 from .observations import SELF_FACT_PREFIX, self_fact_prefix
 from .reply_style import DEFAULT_LEVEL, ChatReplySettings, ReplyStyle
+from .repository_chess import ChessMixin
 from .repository_common import AmbiguousUsername, ImageQuota
 from .repository_draw import DrawMixin
 from .repository_facts import FactsMixin
@@ -55,6 +56,7 @@ __all__ = [
 class Repository(
     HistoryMixin,
     QueueMixin,
+    ChessMixin,
     LoreMixin,
     UsersMixin,
     MembersMixin,

@@ -351,6 +351,7 @@ class HistoryMixin:
                 conn.execute(
                     "DELETE FROM queued_requests WHERE chat_id = ?", (chat_id,)
                 )
+                conn.execute("DELETE FROM chess_games WHERE chat_id = ?", (chat_id,))
                 return deleted
         except sqlite3.Error:
             logger.exception("Ошибка очистки истории в SQLite")

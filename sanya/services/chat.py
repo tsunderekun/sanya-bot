@@ -131,6 +131,7 @@ from .chat_reply import (
 from .chat_reply import (
     unrequested_advice as unrequested_advice,
 )
+from .chess_game import handle_chess_message
 from .dialogue_notes import dialogue_notes as dialogue_notes
 from .media import search_and_download_image as search_and_download_image
 from .meme_lore import asks_about_lore, meme_lore_reply
@@ -628,6 +629,11 @@ async def process_chat_message(
     model_text = query_text
     if not force_generation:
         model_text = strip_leading_bot_call(query_text) or query_text
+    if plain_chat and not is_proactive:
+        chess_reply = await handle_chess_message(db, chat_id, user_id, model_text)
+        if chess_reply is not None:
+            await send_answer(chess_reply)
+            return
     current = model_text if is_private else f"[{sender_name}]: {model_text}"
     insult = not (force_search_query or force_gpu_query) and is_targeted_insult(
         query_text,

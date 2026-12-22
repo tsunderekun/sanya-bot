@@ -416,6 +416,9 @@ class UsersMixin:
                 conn.execute(
                     "DELETE FROM queued_requests WHERE user_id = ?", (user_id,)
                 )
+                conn.execute(
+                    "DELETE FROM chess_games WHERE opponent_id = ?", (user_id,)
+                )
                 legacy_rows = conn.execute(
                     "SELECT chat_id, message_id, payload FROM queued_requests "
                     "WHERE user_id IS NULL"

@@ -104,6 +104,10 @@ NUM_PREDICT_CHAT = int(os.getenv("NUM_PREDICT_CHAT", "400"))
 ENABLE_THINKING = os.getenv("ENABLE_THINKING", "true").lower() in ("1", "true", "yes")
 # Эксперимент: блок стилевого профиля конфы в CHAT-промпте (по умолчанию выкл).
 STYLE_PROFILE_ENABLED = os.getenv("STYLE_PROFILE", "0").lower() in ("1", "true", "yes")
+# Шахматы: путь к UCI-движку (Stockfish) и его сила/время на ход.
+STOCKFISH_PATH = os.getenv("STOCKFISH_PATH", "").strip()
+STOCKFISH_SKILL = max(0, min(20, int(os.getenv("STOCKFISH_SKILL", "8"))))
+STOCKFISH_MOVETIME = max(0.05, min(10.0, float(os.getenv("STOCKFISH_MOVETIME", "0.7"))))
 # Политика thinking: always (текущее поведение) | auto (только DETAIL/CODE) | never.
 THINKING_POLICY = os.getenv("THINKING_POLICY", "always").lower()
 NUM_PREDICT_THINK = int(os.getenv("NUM_PREDICT_THINK", "1500"))

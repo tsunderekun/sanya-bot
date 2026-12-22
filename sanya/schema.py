@@ -114,6 +114,16 @@ def initialize(conn):
     else:
         conn.execute(mode_schema)
     conn.execute("""
+        CREATE TABLE IF NOT EXISTS chess_games (
+            chat_id INTEGER PRIMARY KEY,
+            opponent_id INTEGER NOT NULL,
+            bot_color TEXT NOT NULL CHECK (bot_color IN ('white', 'black')),
+            fen TEXT NOT NULL,
+            moves TEXT NOT NULL DEFAULT '',
+            updated_at TIMESTAMP DEFAULT CURRENT_TIMESTAMP
+        )
+    """)
+    conn.execute("""
         CREATE TABLE IF NOT EXISTS chat_trigger_phrases (
             chat_id INTEGER NOT NULL,
             phrase_key TEXT NOT NULL,
