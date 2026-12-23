@@ -952,10 +952,6 @@ class GitShaTests(unittest.TestCase):
             self.assertEqual(runner._git_sha(), "")
 
 
-if __name__ == "__main__":
-    unittest.main()
-
-
 class CommandDispatchTests(unittest.IsolatedAsyncioTestCase):
     async def _run(self, command, text, **overrides):
         case = make_case(messages=(text,), command=command, **overrides)
@@ -1325,3 +1321,7 @@ class MetricsTests(unittest.IsolatedAsyncioTestCase):
         self.assertIn("| no_retry_rate | 100.0% |", markdown)
         self.assertIn("| first_pass_quality | 0.0% |", markdown)
         self.assertIn("(не измеряется)", markdown)
+
+
+if __name__ == "__main__":
+    unittest.main()

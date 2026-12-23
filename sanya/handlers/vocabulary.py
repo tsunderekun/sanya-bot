@@ -1,3 +1,4 @@
+from datetime import datetime, timedelta
 from hashlib import sha256
 
 from aiogram import types
@@ -12,6 +13,7 @@ from .reply_style import button, edit_panel, panel_keyboard
 
 HELP = "/словарь добавить слово = значение\n/словарь удалить слово"
 ADD_PROMPT = "Ответь на это сообщение: слово = значение"
+ADD_PROMPT_TTL = timedelta(hours=1)
 PAGE_SIZE = 6
 
 
@@ -129,15 +131,46 @@ async def dictionary_button(query: types.CallbackQuery, db: Database):
     )
 
 
+def _message_text(message) -> str:
+    return (
+        getattr(message, "text", None)
+        or getattr(message, "caption", None)
+        or ""
+    )
+
+
+def _is_fresh_prompt(message, parent) -> bool:
+    parent_date = getattr(parent, "date", None)
+    message_date = getattr(message, "date", None)
+    if not isinstance(parent_date, datetime) or not isinstance(message_date, datetime):
+        return True
+    try:
+        return message_date - parent_date <= ADD_PROMPT_TTL
+    except TypeError:
+        return True
+
+
 def is_dictionary_reply(message: types.Message, bot: types.User) -> bool:
     parent = message.reply_to_message
-    return bool(
-        message.text
-        and not message.text.lstrip().startswith("/")
-        and getattr(parent, "text", None) == ADD_PROMPT
-        and parent.from_user
-        and parent.from_user.id == bot.id
-    )
+    text = _message_text(message)
+    if not text or text.lstrip().startswith("/"):
+        return False
+    if not parent or getattr(parent, "text", None) != ADD_PROMPT:
+        return False
+    if not parent.from_user or parent.from_user.id != bot.id:
+        return False
+    parent_chat = getattr(parent, "chat", None)
+    message_chat = getattr(message, "chat", None)
+    if (
+        parent_chat is not None
+        and message_chat is not None
+        and getattr(parent_chat, "id", None) != getattr(message_chat, "id", None)
+    ):
+        return False
+    markup = getattr(parent, "reply_markup", None)
+    if markup is not None and not getattr(markup, "force_reply", False):
+        return False
+    return _is_fresh_prompt(message, parent)
 
 
 async def dictionary_reply(message: types.Message, db: Database):
@@ -148,14 +181,14 @@ async def dictionary_reply(message: types.Message, db: Database):
     ):
         await message.reply("В группе словарь меняют только админы.")
         return
-    word, sep, meaning = (message.text or "").partition("=")
+    word, sep, meaning = _message_text(message).partition("=")
     if not sep:
         await message.reply(
             "Нужен формат: слово = значение. Ответь на подсказку ещё раз."
         )
         return
     status = await db.run(Repository.add_chat_word, message.chat.id, word, meaning)
-    await message.reply(WORD_STATUS[status])
+    await message.reply(WORD_STATUS.get(status, UNKNOWN_STATUS))
 
 
 WORD_STATUS = {
@@ -166,6 +199,7 @@ WORD_STATUS = {
     "deleted": "Удалил из словаря этого чата.",
     "missing": "Такого слова в словаре этого чата нет.",
 }
+UNKNOWN_STATUS = "Не получилось изменить словарь."
 
 
 async def cmd_vocabulary(message: types.Message, db: Database):
@@ -196,7 +230,7 @@ async def cmd_vocabulary(message: types.Message, db: Database):
             status = await db.run(Repository.add_chat_word, chat_id, word, meaning)
         else:
             status = await db.run(Repository.delete_chat_word, chat_id, args[0])
-        await message.reply(WORD_STATUS[status])
+        await message.reply(WORD_STATUS.get(status, UNKNOWN_STATUS))
         return
 
     word = word_key(raw)

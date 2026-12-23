@@ -29,7 +29,16 @@ def extract_image_query(text: str) -> str:
         flags=re.IGNORECASE,
     ).strip()
     q = re.sub(r"[?!.,]+$", "", q).strip()
-    return q if len(q) > 1 else text.strip()
+    return q if len(q) > 1 else ""
+
+
+def _looks_like_image(content: bytes) -> bool:
+    return (
+        content.startswith(b"\xff\xd8\xff")
+        or content.startswith(b"\x89PNG\r\n\x1a\n")
+        or content.startswith((b"GIF87a", b"GIF89a"))
+        or (len(content) >= 12 and content[:4] == b"RIFF" and content[8:12] == b"WEBP")
+    )
 
 
 def pic_query_key(query: str) -> str:
@@ -58,7 +67,7 @@ async def search_and_download_image(
     async with httpx.AsyncClient(
         headers=headers,
         timeout=7.0,
-        follow_redirects=True,
+        follow_redirects=False,
         proxy=SEARCH_PROXY or None,
     ) as client:
 
@@ -95,6 +104,8 @@ async def search_and_download_image(
                     continue
                 if len(content) <= 2000:
                     continue
+                if not _looks_like_image(content):
+                    continue
                 if sha256(content).hexdigest() not in excluded_digests:
                     return content, url
             return None
@@ -112,12 +123,24 @@ async def search_and_download_image(
                         },
                     )
                     response.raise_for_status()
-                    items = response.json().get("results", [])[:max_candidates]
-                except (httpx.HTTPError, ValueError) as exc:
+                    payload = response.json()
+                    if not isinstance(payload, dict):
+                        items = []
+                    else:
+                        raw_items = payload.get("results", [])
+                        items = (
+                            raw_items[:max_candidates]
+                            if isinstance(raw_items, list)
+                            else []
+                        )
+                except (httpx.HTTPError, ValueError, TypeError, AttributeError) as exc:
                     logging.warning("Ошибка поиска картинок SearXNG: %s", exc)
                     break
                 if image := await select(
-                    item.get("img_src") or item.get("url") for item in items
+                    item.get("img_src") or item.get("url")
+                    if isinstance(item, dict)
+                    else None
+                    for item in items
                 ):
                     return image
 
@@ -131,7 +154,9 @@ async def search_and_download_image(
         except Exception as exc:
             logging.warning("Ошибка поиска картинок DDG: %s", exc)
             return None
-        return await select(item.get("image") for item in items)
+        return await select(
+            item.get("image") if isinstance(item, dict) else None for item in items
+        )
 
 
 PONY_TAG_SYNONYMS = {

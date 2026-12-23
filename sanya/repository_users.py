@@ -15,14 +15,15 @@ class UsersMixin:
         self, username: str, *, current_only: bool = False
     ) -> Optional[sqlite3.Row]:
         """Ищет пользователя по username (с @ или без) в user_profiles и messages."""
-        clean_name = username.strip().lstrip("@").lower()
+        clean_name = username.strip().replace("@", "").lower()
         if not clean_name:
             return None
         try:
             with self.connection as conn:
-                # 1. Поиск в таблице user_profiles
+                # 1. Поиск в таблице user_profiles (выражение совпадает с
+                # idx_user_name_key, чтобы SQLite использовал индекс).
                 cur = conn.execute(
-                    "SELECT user_id, user_name, first_name, persona_notes, message_count FROM user_profiles WHERE lower(ltrim(user_name, '@')) = ? ORDER BY last_seen DESC, user_id LIMIT 2",
+                    "SELECT user_id, user_name, first_name, persona_notes, message_count FROM user_profiles WHERE lower(replace(user_name, '@', '')) = ? ORDER BY last_seen DESC, user_id LIMIT 2",
                     (clean_name,),
                 )
                 rows = cur.fetchall()

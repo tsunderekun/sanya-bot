@@ -21,7 +21,12 @@ class SearchEvidence:
 
 
 def _source_url(value: str) -> str:
-    if not value or len(value) > 800 or re.search(r"[\s\x00-\x1f\x7f<>\\]", value):
+    if (
+        not isinstance(value, str)
+        or not value
+        or len(value) > 800
+        or re.search(r"[\s\x00-\x1f\x7f<>\\]", value)
+    ):
         return ""
     try:
         parsed = urlsplit(value)

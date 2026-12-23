@@ -19,13 +19,22 @@ logger = logging.getLogger(__name__)
 
 async def keep_typing(bot: Bot, chat_id: int, stop_event: asyncio.Event):
     """Фоновая индикация набора сообщения."""
+    failures = 0
     while not stop_event.is_set():
         try:
             await bot.send_chat_action(chat_id, "typing")
         except Exception as exc:
-            logger.debug("Typing action failed: %s", type(exc).__name__)
+            failures += 1
+            if failures == 1 or failures % 5 == 0:
+                logger.debug(
+                    "Typing action failed (%d): %s", failures, type(exc).__name__
+                )
+            delay = min(3.0 * (2 ** min(failures - 1, 4)), 30.0)
+        else:
+            failures = 0
+            delay = 3.0
         try:
-            await asyncio.wait_for(stop_event.wait(), timeout=3.0)
+            await asyncio.wait_for(stop_event.wait(), timeout=delay)
         except asyncio.TimeoutError:
             pass
 
@@ -105,11 +114,21 @@ async def send_burst_messages(
             await asyncio.sleep(random.uniform(0.35, 0.75))
             if not active():
                 break
-        sent = await bot.send_message(
-            chat_id,
-            chunk,
-            parse_mode="HTML",
-            reply_parameters=reply if index == 0 else None,
-        )
+        try:
+            sent = await bot.send_message(
+                chat_id,
+                chunk,
+                parse_mode="HTML",
+                reply_parameters=reply if index == 0 else None,
+            )
+        except TelegramAPIError as exc:
+            logger.warning(
+                "Отправка части %d/%d прервана (%s); доставлено %d",
+                index + 1,
+                len(chunks),
+                type(exc).__name__,
+                len(sent_ids),
+            )
+            break
         sent_ids.append(sent.message_id)
     return sent_ids

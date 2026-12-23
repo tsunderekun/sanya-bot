@@ -117,8 +117,8 @@ async def cmd_sayby(message: types.Message, db: Database, llm: Ollama):
         reply_author = getattr(message.reply_to_message, "from_user", None)
         if reply_author is None or reply_author.id == target_id:
             text = (
-                message.reply_to_message.text
-                or message.reply_to_message.caption
+                getattr(message.reply_to_message, "text", None)
+                or getattr(message.reply_to_message, "caption", None)
                 or ""
             ).strip()
     if not text:
@@ -194,8 +194,8 @@ async def cmd_askby(message: types.Message, bot, db: Database, llm: Ollama):
         reply_author = getattr(message.reply_to_message, "from_user", None)
         if reply_author is None or reply_author.id == target_id:
             text = (
-                message.reply_to_message.text
-                or message.reply_to_message.caption
+                getattr(message.reply_to_message, "text", None)
+                or getattr(message.reply_to_message, "caption", None)
                 or ""
             ).strip()
     if not text:

@@ -493,13 +493,14 @@ def build_examples(
     targets_self_reply = processed["targets_self_reply"]
     targets_reply = processed["targets_reply"]
 
+    examples.sort(key=lambda example: (example.date, example.split))
     available = Counter(example.split for example in examples)
     kept = examples
-    capped: list[Example] = []
     if max_examples is not None:
         if max_examples < 1:
             raise ExportError("--max-examples must be positive")
         used: Counter[str] = Counter()
+        capped: list[Example] = []
         for example in examples:
             if used[example.split] >= max_examples:
                 continue
@@ -521,6 +522,7 @@ def build_examples(
     sizes = [example.context_size for example in kept]
     stats: dict[str, Any] = {
         "messages_total": len(messages),
+        "sources": 1,
         "dropped": {
             "service": dropped["service"],
             "forwarded": dropped["forwarded"],

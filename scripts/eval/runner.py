@@ -776,11 +776,14 @@ class _TrackingRequestQueue(RequestQueue):
     def __init__(self) -> None:
         super().__init__()
         self.accepted = 0
+        self.last_result: EnqueueResult | None = None
 
     async def enqueue(self, message: Any, **kwargs: Any) -> EnqueueResult:
         result = await super().enqueue(message, **kwargs)
         if result is EnqueueResult.ACCEPTED:
             self.accepted += 1
+        else:
+            self.last_result = result
         return result
 
 
@@ -1127,6 +1130,11 @@ async def run_case(
                                 timeout=config.timeout,
                             )
                             if not queue.accepted:
+                                if queue.last_result is not None:
+                                    raise RuntimeError(
+                                        "command enqueue rejected: "
+                                        f"{queue.last_result.value}"
+                                    )
                                 # A reply (e.g. empty args) never enqueues, so
                                 # waiting for ``done`` would only burn the
                                 # whole timeout.

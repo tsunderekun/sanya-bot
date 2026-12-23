@@ -32,7 +32,9 @@ def detail_voice_text(text: str) -> str:
     """Read an existing conclusion or a short breakdown in full."""
     if "```" in text:
         return ""
-    plain = re.sub(r"\*\*([^*\n]+)\*\*", r"\1", text)
+    plain = re.sub(r"(?m)^[ \t]{0,3}#{1,6}[ \t]+", "", text)
+    plain = re.sub(r"\*\*([^*\n]+)\*\*", r"\1", plain)
+    plain = re.sub(r"(?<!\*)\*(?!\s)([^*\n]+?)(?<!\s)\*(?!\*)", r"\1", plain)
     lines = plain.strip().splitlines()
     for index, line in enumerate(lines):
         if match := _CONCLUSION.match(line):
@@ -90,16 +92,25 @@ class PiperVoiceReplies:
             log.warning("Voice synthesis failed: %s", type(exc).__name__)
             return None
 
+    def _clear_job(self, task: asyncio.Task[bytes | None]) -> None:
+        if self._job is task:
+            self._job = None
+        if not task.cancelled():
+            task.exception()
+
     async def render(self, text: str) -> bytes | None:
         # Shield the job so timeout/cancellation doesn't release the worker while
         # native inference is still running. Further requests fall back to text.
         if self._job is not None and not self._job.done():
+            log.debug("Voice synthesis still running; skipping request")
             return None
-        self._job = asyncio.create_task(asyncio.to_thread(self._synthesize, text))
+        task = asyncio.create_task(asyncio.to_thread(self._synthesize, text))
+        self._job = task
+        task.add_done_callback(self._clear_job)
         try:
-            return await asyncio.wait_for(asyncio.shield(self._job), timeout=3)
+            return await asyncio.wait_for(asyncio.shield(task), timeout=3)
         except TimeoutError:
-            log.warning("Voice synthesis timed out")
+            log.warning("Voice synthesis timed out after 3s; worker still running")
             return None
 
 

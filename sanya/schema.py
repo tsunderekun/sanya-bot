@@ -342,6 +342,11 @@ def initialize(conn):
             updated_at TIMESTAMP DEFAULT CURRENT_TIMESTAMP
         );
     """)
+    chat_profile_columns = {
+        row[1] for row in conn.execute("PRAGMA table_info(chat_profiles)")
+    }
+    if "chat_lore" not in chat_profile_columns:
+        conn.execute("ALTER TABLE chat_profiles ADD COLUMN chat_lore TEXT DEFAULT ''")
 
     # Таблица отдельных фактов/записей лора конф (append-only с ID)
     conn.execute("""

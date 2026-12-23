@@ -14,12 +14,13 @@ class PicHistoryTests(unittest.IsolatedAsyncioTestCase):
     async def test_exhausted_primary_search_falls_back_without_repeating(self):
         seen = "https://image.test/seen.jpg"
         fresh = "https://image.test/fresh.jpg"
+        fresh_content = b"\xff\xd8\xff" + b"b" * 2497
 
         def handle(request):
             if request.url.host == "search.test":
                 return httpx.Response(200, json={"results": [{"img_src": seen}]})
             self.assertEqual(str(request.url), fresh)
-            return httpx.Response(200, content=b"b" * 2500)
+            return httpx.Response(200, content=fresh_content)
 
         client = httpx.AsyncClient
         history = (media.pic_identity(b"a" * 2500, seen),)
@@ -41,7 +42,7 @@ class PicHistoryTests(unittest.IsolatedAsyncioTestCase):
         ):
             self.assertEqual(
                 await media.search_and_download_image("tf2", history=history),
-                (b"b" * 2500, fresh),
+                (fresh_content, fresh),
             )
             self.assertIsNone(
                 await media.search_and_download_image("tf2", history=history)
@@ -73,6 +74,8 @@ class PicHistoryTests(unittest.IsolatedAsyncioTestCase):
         original = "https://image.test/original.jpg"
         copy = "https://image.test/copy.jpg"
         fresh = "https://image.test/fresh.jpg"
+        original_content = b"\xff\xd8\xff" + b"a" * 2497
+        fresh_content = b"\xff\xd8\xff" + b"b" * 2497
         requests = []
 
         def handle(request):
@@ -86,7 +89,7 @@ class PicHistoryTests(unittest.IsolatedAsyncioTestCase):
                 )
             return httpx.Response(
                 200,
-                content=(b"b" if str(request.url) == fresh else b"a") * 2500,
+                content=fresh_content if str(request.url) == fresh else original_content,
                 headers={"Content-Type": "image/jpeg"},
             )
 
@@ -103,11 +106,11 @@ class PicHistoryTests(unittest.IsolatedAsyncioTestCase):
             ),
         ):
             first = await media.search_and_download_image("mge tf2")
-            self.assertEqual(first, (b"a" * 2500, original))
+            self.assertEqual(first, (original_content, original))
             requests.clear()
             second = await media.search_and_download_image(
                 "mge tf2", history=(media.pic_identity(*first),)
             )
-        self.assertEqual(second, (b"b" * 2500, fresh))
+        self.assertEqual(second, (fresh_content, fresh))
         self.assertNotIn(original, requests)
         self.assertIn(copy, requests)

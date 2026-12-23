@@ -126,8 +126,11 @@ def record_to_messages(record: dict[str, object]) -> dict[str, object]:
     completion = record.get("completion")
     if isinstance(prompt, str) and isinstance(completion, str):
         normalized: list[dict[str, object]] = []
-        system, separator, user = prompt.partition("\n\n")
-        if separator:
+        # Экспортёр разделяет system и историю ровно одним "\n\n" в конце
+        # system; сам system_prompt может содержать пустые строки, поэтому
+        # режем по последнему разделителю.
+        if "\n\n" in prompt:
+            system, _, user = prompt.rpartition("\n\n")
             normalized.append({"role": "system", "content": system})
             normalized.append({"role": "user", "content": user})
         else:

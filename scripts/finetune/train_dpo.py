@@ -56,9 +56,15 @@ def load_pairs(path: Path) -> list[dict[str, str]]:
             raise ValueError(f"{path.name}:{number}: invalid JSON: {exc}") from exc
         if not isinstance(row, dict):
             raise ValueError(f"{path.name}:{number}: expected a JSON object")
-        prompt = str(row.get("prompt") or "").strip()
-        chosen = str(row.get("chosen") or "").strip()
-        rejected = str(row.get("rejected") or "").strip()
+        for field in ("prompt", "chosen", "rejected"):
+            value = row.get(field)
+            if value is not None and not isinstance(value, str):
+                raise ValueError(
+                    f"{path.name}:{number}: '{field}' must be a string"
+                )
+        prompt = (row.get("prompt") or "").strip()
+        chosen = (row.get("chosen") or "").strip()
+        rejected = (row.get("rejected") or "").strip()
         if not prompt or not chosen or not rejected or chosen == rejected:
             continue
         pairs.append(
