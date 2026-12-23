@@ -54,8 +54,20 @@ def hostile_follow_up(text: str) -> str:
         prefix = text[: match.start()]
         if hostile_address(prefix):
             follow_up = text[match.end() :].strip()
-            if not hostile_address(follow_up):
-                return follow_up
+            if not follow_up:
+                continue
+            kept = []
+            for part in re.split(r"(?<=[.!?])\s+", follow_up):
+                stripped = re.sub(
+                    r"^(?:а|и|но|ну)\s+", "", part.strip(), flags=re.I
+                )
+                if hostile_address(stripped):
+                    continue
+                kept.append(part.strip())
+            cleaned = " ".join(kept).strip()
+            if cleaned:
+                return cleaned
+            return ""
     return ""
 
 

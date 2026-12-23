@@ -10,7 +10,7 @@ from time import monotonic
 
 import httpx
 from aiogram import Bot, Router, types
-from aiogram.exceptions import TelegramBadRequest, TelegramForbiddenError
+from aiogram.exceptions import TelegramAPIError
 from aiogram.filters import Command
 
 from ..config import (
@@ -120,7 +120,7 @@ async def public_memes(channel: str = "mestodm") -> list[tuple[str, str]]:
 def _preview_channel_id(channel: str) -> int:
     # Reserve positive 63-bit keys with bit 62 set, away from Telegram channel
     # IDs and the old negative hash-based keys. SQLite stores signed integers.
-    digest = blake2b(channel.lower().encode("ascii"), digest_size=8).digest()
+    digest = blake2b(channel.lower().encode("utf-8"), digest_size=8).digest()
     return (1 << 62) | (int.from_bytes(digest, "big") & ((1 << 62) - 1))
 
 
@@ -131,19 +131,20 @@ async def precache_channel_memes(
     max_pages: int = 10,
 ) -> dict[str, int]:
     clean_channel = channel.strip().lstrip("@").split("/")[-1].lower()
-    channel_id = -1003333441777 if clean_channel == "mestodm" else None
-    if channel_id is None:
-        try:
-            chat = await bot.get_chat(f"@{clean_channel}")
-            channel_id = chat.id
-        except Exception:
-            channel_id = _preview_channel_id(clean_channel)
+    # Use one deterministic id per channel name so a failed/successful get_chat
+    # on different runs cannot create duplicate rows in the shared pool.
+    channel_id = (
+        -1003333441777
+        if clean_channel == "mestodm"
+        else _preview_channel_id(clean_channel)
+    )
 
     proxy = TELEGRAM_PROXY or SEARCH_PROXY or None
     url = f"https://t.me/s/{clean_channel}"
     new_saved = 0
     total_found = 0
     seen_msg_ids = set()
+    previous_earliest = None
 
     async with httpx.AsyncClient(
         proxy=proxy, timeout=12, follow_redirects=True
@@ -179,6 +180,9 @@ async def precache_channel_memes(
             if not all_posts:
                 break
             earliest_id = min(all_posts)
+            if earliest_id == previous_earliest:
+                break
+            previous_earliest = earliest_id
             url = f"https://t.me/s/{clean_channel}?before={earliest_id}"
             await asyncio.sleep(0.2)
 
@@ -253,16 +257,21 @@ async def cmd_precache(
             "Пополнять общий пул мемов могут только администраторы бота."
         )
         return
+    def _page_arg(token: str) -> int | None:
+        if token.isascii() and token.isdecimal() and len(token) <= 3:
+            return int(token)
+        return None
+
     args = (message.text or "").split()[1:]
     channel = "mestodm"
     pages = 10
     if args:
         if args[0].isdigit():
-            pages = int(args[0])
+            pages = _page_arg(args[0]) or 10
         else:
             channel = args[0]
             if len(args) > 1 and args[1].isdigit():
-                pages = int(args[1])
+                pages = _page_arg(args[1]) or 10
     pages = max(1, min(30, pages))
     clean_channel = channel.strip().lstrip("@").split("/")[-1]
     if not re.fullmatch(r"[A-Za-z0-9_]{1,32}", clean_channel):
@@ -299,10 +308,12 @@ async def cmd_meme(message: types.Message, db: Database):
 
     for meme_id, kind, media in candidates[:6]:
         send = {
-            "photo": message.answer_photo,
-            "video": message.answer_video,
-            "animation": message.answer_animation,
-        }[kind]
+            "photo": getattr(message, "answer_photo", None),
+            "video": getattr(message, "answer_video", None),
+            "animation": getattr(message, "answer_animation", None),
+        }.get(kind)
+        if send is None or not isinstance(media, str) or not media:
+            continue
         try:
             if media.startswith(("http://", "https://")):
                 proxy = TELEGRAM_PROXY or SEARCH_PROXY or None
@@ -318,6 +329,10 @@ async def cmd_meme(message: types.Message, db: Database):
             else:
                 payload = media
             sent_msg = await send(payload)
+        except (TelegramAPIError, httpx.HTTPError, ValueError, TypeError, OSError) as err:
+            logger.debug("Telegram не принял медиа из пула мемов: %s", err)
+            continue
+        try:
             if meme_id is not None:
                 await db.run(Repository.record_meme_history, chat_id, meme_id)
                 if media.startswith(("http://", "https://")) and sent_msg:
@@ -343,9 +358,12 @@ async def cmd_meme(message: types.Message, db: Database):
                 recent.append(media)
                 if len(recent) > 100:
                     recent.pop(0)
-            return
-        except (TelegramBadRequest, TelegramForbiddenError, httpx.HTTPError) as err:
-            logger.debug("Telegram не принял медиа из пула мемов: %s", err)
+                _recent_public_urls.move_to_end(chat_id)
+                while len(_recent_public_urls) > 512:
+                    _recent_public_urls.popitem(last=False)
+        except Exception:
+            logger.exception("Не удалось сохранить историю мема chat_id=%s", chat_id)
+        return
     await message.reply("Не нашёл мем, который могу отправить.")
 
 
@@ -368,19 +386,30 @@ async def maybe_send_horse(message: types.Message, text: str) -> bool:
     if not text or text.lstrip().startswith("/") or not HORSE.search(text):
         return False
     chat_id, now = message.chat.id, monotonic()
-    if now < _cooldowns.get(chat_id, 0) or random.random() >= SLOIPER_CHANCE:
+    previous = _cooldowns.get(chat_id)
+    if now < (previous or 0) or random.random() >= SLOIPER_CHANCE:
         return False
-    path = await asyncio.to_thread(local_horse_art, SLOIPER_DIR)
-    if path is None:
-        return False
+    # Reserve the slot before any await so concurrent messages cannot both send.
     _cooldowns[chat_id] = now + 150
     _cooldowns.move_to_end(chat_id)
     if len(_cooldowns) > 2048:
         _cooldowns.popitem(last=False)
+
+    def release():
+        if previous is None:
+            _cooldowns.pop(chat_id, None)
+        else:
+            _cooldowns[chat_id] = previous
+
     try:
+        path = await asyncio.to_thread(local_horse_art, SLOIPER_DIR)
+        if path is None:
+            release()
+            return False
         await message.answer_photo(types.FSInputFile(path))
         return True
-    except (TelegramBadRequest, TelegramForbiddenError, OSError):
+    except (TelegramAPIError, OSError):
+        release()
         return False
 
 

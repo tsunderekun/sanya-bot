@@ -15,6 +15,8 @@ class SocialMixin:
         ).fetchall()
 
     def add_chat_word(self, chat_id: int, word: str, meaning: str) -> str:
+        if not isinstance(word, str) or not isinstance(meaning, str):
+            return "invalid"
         word, meaning = word_key(word), meaning.strip()
         if word in BUILTIN_INDEX:
             return "builtin"
@@ -105,7 +107,7 @@ class SocialMixin:
         phrases = self.connection.execute(
             "SELECT phrase FROM chat_trigger_phrases WHERE chat_id = ? AND enabled = 1",
             (chat_id,),
-        )
+        ).fetchall()
         return any(matches_trigger_phrase(text, row[0]) for row in phrases)
 
     def set_chat_sticker_level(self, chat_id: int, level: int | None) -> None:
@@ -144,6 +146,8 @@ class SocialMixin:
         return row[0] if row else "normal"
 
     def set_chat_reply_mode(self, chat_id: int, mode: str) -> None:
+        if mode not in ("normal", "rofl", "safe"):
+            raise ValueError("Invalid reply mode")
         with self.connection as conn:
             conn.execute(
                 "INSERT INTO chat_reply_modes (chat_id, mode) VALUES (?, ?) "

@@ -368,6 +368,7 @@ async def _handle_media_requests(
                         return True, "", ""
                     if (
                         not safe
+                        and not await chat.safe_mode(db, message.chat.id)
                         and pic_has_stk
                         and chat.automatic_sticker(
                             (
@@ -501,13 +502,17 @@ async def _handle_media_requests(
                     if not active():
                         return True, "", ""
                     # Если модель захотела стикер — отправляем его отдельным стикер-сообщением
-                    if pic_has_stk and chat.automatic_sticker(
-                        (
-                            await db.run(
-                                Repository.get_chat_reply_settings, message.chat.id
-                            )
-                        ).sticker_level,
-                        1.0,
+                    if (
+                        pic_has_stk
+                        and not await chat.safe_mode(db, message.chat.id)
+                        and chat.automatic_sticker(
+                            (
+                                await db.run(
+                                    Repository.get_chat_reply_settings, message.chat.id
+                                )
+                            ).sticker_level,
+                            1.0,
+                        )
                     ):
                         await chat.send_sanya_sticker(
                             bot,
@@ -521,7 +526,8 @@ async def _handle_media_requests(
                     logging.error(f"Ошибка отправки фото пользователю: {e}")
         finally:
             stop_typing.set()
-            await typing_task
+            typing_task.cancel()
+            await asyncio.gather(typing_task, return_exceptions=True)
         if force_image_query:
             if active():
                 if img_result:

@@ -130,10 +130,10 @@ def is_failure(case: dict[str, Any]) -> bool:
     quality = case.get("quality")
     quality = quality if isinstance(quality, dict) else {}
     passed = quality.get("passed")
-    if status in ("error", "timeout"):
-        return True
     if isinstance(passed, bool):
         return not passed
+    if status in ("error", "timeout"):
+        return True
     if status in ("empty", "overbudget"):
         return True
     if (
@@ -142,7 +142,9 @@ def is_failure(case: dict[str, Any]) -> bool:
         or quality.get("length_ok") is False
     ):
         return True
-    return status not in (None, "ok")
+    if status in (None, "ok", "skipped", "cancelled"):
+        return False
+    return True
 
 
 def classify_reason(case: dict[str, Any]) -> str:
@@ -222,7 +224,7 @@ def collect_records(
             continue
         records.append(
             {
-                "case_id": str(case.get("id") or ""),
+                "case_id": "" if case.get("id") is None else str(case.get("id")),
                 "dataset": dataset,
                 "model": model,
                 "seed": case.get("seed"),

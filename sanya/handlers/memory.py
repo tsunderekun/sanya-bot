@@ -59,6 +59,11 @@ async def cmd_forgetme(message: types.Message, db: Database):
         if res_id:
             target_id = res_id
             target_name = res_name
+        elif raw_args or message.reply_to_message:
+            await message.reply(
+                "Не понял, чьи данные чистить. Укажи @username или числовой ID."
+            )
+            return
 
     prof = await db.run(Repository.get_user_profile, target_id)
     is_kent = bool(
@@ -126,6 +131,13 @@ async def cmd_forgetme(message: types.Message, db: Database):
     await message.reply(prompt_text, reply_markup=keyboard, parse_mode="HTML")
 
 
+async def _edit_callback_message(message, text: str, **kwargs):
+    try:
+        await message.edit_text(text, **kwargs)
+    except TelegramAPIError as error:
+        logging.debug("Не удалось обновить сообщение callback: %s", error)
+
+
 async def cb_forgetme(query: CallbackQuery, db: Database, requests=None):
     match = re.fullmatch(
         r"forget:(cancel|msgs|all):([0-9]{1,19}):([0-9]{1,19})", query.data or ""
@@ -152,8 +164,8 @@ async def cb_forgetme(query: CallbackQuery, db: Database, requests=None):
 
     if action == "cancel":
         await query.answer("Отменено")
-        await query.message.edit_text(
-            "Отменил сброс, база цела. Живем дальше.", reply_markup=None
+        await _edit_callback_message(
+            query.message, "Отменил сброс, база цела. Живем дальше.", reply_markup=None
         )
         return
 
@@ -181,7 +193,9 @@ async def cb_forgetme(query: CallbackQuery, db: Database, requests=None):
             f"Пользователь <code>{target_id}</code> полностью выпилен из базы.\n"
             f"Удалено сообщений: {deleted_msgs}, профиль и статус кента снесены."
         )
-        await query.message.edit_text(res_text, reply_markup=None, parse_mode="HTML")
+        await _edit_callback_message(
+            query.message, res_text, reply_markup=None, parse_mode="HTML"
+        )
         return
 
     if action == "msgs":
@@ -213,7 +227,9 @@ async def cb_forgetme(query: CallbackQuery, db: Database, requests=None):
                 f"Сообщения пользователя <code>{target_id}</code> подчищены ({deleted_msgs} шт), тихие факты удалены.\n"
                 f"Профиль и статус кента сохранены."
             )
-        await query.message.edit_text(res_text, reply_markup=None, parse_mode="HTML")
+        await _edit_callback_message(
+            query.message, res_text, reply_markup=None, parse_mode="HTML"
+        )
         return
 
 
@@ -655,8 +671,10 @@ async def cb_restorekents(query: CallbackQuery, db: Database):
 
     if action == "cancel":
         await query.answer("Отменено")
-        await query.message.edit_text(
-            "Отменил восстановление. База осталась как была.", reply_markup=None
+        await _edit_callback_message(
+            query.message,
+            "Отменил восстановление. База осталась как была.",
+            reply_markup=None,
         )
         return
 
@@ -666,21 +684,26 @@ async def cb_restorekents(query: CallbackQuery, db: Database):
             await query.answer("Не удалось восстановить базовый лор", show_alert=True)
             return
         await query.answer("Кенты восстановлены!")
-        await query.message.edit_text(
+        await _edit_callback_message(
+            query.message,
             f"Базовые заметки проверены для {count} кентов. Ручные факты на месте.",
             reply_markup=None,
             parse_mode="HTML",
         )
         return
 
-    if action == "one" and target_uid:
+    if action == "one":
+        if not target_uid:
+            await query.answer("Не найден в исходном списке", show_alert=True)
+            return
         success = await db.run(Repository.restore_single_kent, target_uid)
         if success:
             await query.answer("Лор кента восстановлен!")
             pdata = INITIAL_KENTS_PROFILES[target_uid]
-            await query.message.edit_text(
-                f"✅ <b>Восстановлен базовый лор кента {pdata['user_name']} (<code>{target_uid}</code>)!</b>\n\n"
-                f"<i>{pdata['notes']}</i>",
+            await _edit_callback_message(
+                query.message,
+                f"✅ <b>Восстановлен базовый лор кента {html.escape(pdata['user_name'])} (<code>{target_uid}</code>)!</b>\n\n"
+                f"<i>{html.escape(pdata['notes'])}</i>",
                 reply_markup=None,
                 parse_mode="HTML",
             )
@@ -726,7 +749,7 @@ async def cmd_kentsummary(message: types.Message, bot: Bot, db: Database, llm: O
                 m_cnt = prof["message_count"] if prof else 0
                 await message.reply(
                     f"Про кента <b>{html.escape(str(target_name))}</b> (<code>{target_id}</code>) пока нет сохраненных заметок в базе (сообщений: {m_cnt}).\n"
-                    f"Админ может добавить лор: <code>/setkent @{target_name} &lt;факты&gt;</code>",
+                    f"Админ может добавить лор: <code>/setkent @{html.escape(str(target_name))} &lt;факты&gt;</code>",
                     parse_mode="HTML",
                 )
                 return
@@ -777,6 +800,12 @@ async def cmd_kentsummary(message: types.Message, bot: Bot, db: Database, llm: O
             summary_text = await llm.generate(prompt, is_detailed_request=True)
             summary_text, _, _ = clean_response(summary_text, Mode.DETAIL)
 
+    except Exception:
+        logging.exception("Не удалось собрать саммари по кентам")
+        stop_typing.set()
+        await typing_task
+        await message.reply("Не смог собрать саммари, попробуй позже.")
+        return
     finally:
         stop_typing.set()
         await typing_task
@@ -906,7 +935,7 @@ async def cmd_setchat(message: types.Message, db: Database):
         new_lore,
         caller_id,
     )
-    if entry_id is None:
+    if not entry_id:
         await message.reply("Не удалось сохранить лор чата")
         return
     await message.reply(

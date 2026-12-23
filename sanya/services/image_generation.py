@@ -127,7 +127,9 @@ class ImageGeneration:
                 await message.reply("Общий дневной лимит картинок закончился. Сброс в 00:00 UTC.")
                 return
             await message.reply("Рисую. Это может занять до 45 секунд.")
-            formatted = await self._llm.rewrite_image_prompt(prompt) or prompt
+            formatted = await self._llm.rewrite_image_prompt(prompt)
+            if not isinstance(formatted, str) or not formatted.strip():
+                formatted = prompt
             if await safe_mode(self._db, message.chat.id) or not await self._has_access(message):
                 return
             try:

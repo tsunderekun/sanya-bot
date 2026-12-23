@@ -95,9 +95,12 @@ def unrequested_advice(text: str, question: str) -> bool:
 
 
 def drop_unrequested_advice(text: str) -> str:
-    kept = [
+    lines = text.splitlines()
+    if not lines:
+        return text
+    kept = [lines[0]] + [
         line
-        for line in text.splitlines()
+        for line in lines[1:]
         if not (len(line.strip()) > 120 and _ADVICE_MARKERS.search(line))
     ]
     return "\n".join(kept).strip() or text

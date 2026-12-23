@@ -65,6 +65,19 @@ class ConversationCueTests(unittest.TestCase):
             )
         )
 
+    def test_possessive_joke_mention_and_mid_sentence_meta_are_accepted(self):
+        for text in (
+            "Твоя шутка про лифт зашла, давай ещё",
+            "Короче мне норм зашло, а в целом история длинная и смешная",
+            "В целом каламбур неплохой получился, но я бы поспорил",
+        ):
+            with self.subTest(text=text):
+                self.assertFalse(punchline_targeted_at_person(text))
+                self.assertTrue(fresh_topic_reply_is_on_topic(text, is_hint=False))
+        self.assertTrue(
+            punchline_targeted_at_person("Твоя шутка — говно, переделывай")
+        )
+
     def test_concrete_joke_replies_are_accepted(self):
         for text in (
             "А ты сам-то что, от дождя прячешься сегодня?",

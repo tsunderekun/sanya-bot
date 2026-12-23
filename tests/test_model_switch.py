@@ -40,7 +40,9 @@ def make_message(*, user_id=42, text="/model sanya-heretic:q4", chat_type=ChatTy
     )
 
 
-def make_query(*, user_id=42, data="model:set:1", chat_type=ChatType.PRIVATE):
+def make_query(
+    *, user_id=42, data="model:set:sanya-heretic:q4", chat_type=ChatType.PRIVATE
+):
     message = SimpleNamespace(
         chat=SimpleNamespace(id=user_id, type=chat_type),
         edit_text=AsyncMock(),
@@ -100,10 +102,12 @@ class ModelSwitchHandlerTests(unittest.IsolatedAsyncioTestCase):
             for button in row
         ]
         self.assertIn(
-            "model:set:0", {button.callback_data for button in buttons}
+            "model:set:sanya-huihui:latest",
+            {button.callback_data for button in buttons},
         )
         self.assertIn(
-            "model:set:1", {button.callback_data for button in buttons}
+            "model:set:sanya-heretic:q4",
+            {button.callback_data for button in buttons},
         )
         self.assertIn("model:reset", {button.callback_data for button in buttons})
         self.assertIn(
@@ -140,7 +144,7 @@ class ModelSwitchHandlerTests(unittest.IsolatedAsyncioTestCase):
         with tempfile.TemporaryDirectory() as root:
             override = Path(root) / "model_override"
             llm = FakeLLM()
-            query = make_query(data="model:set:1")
+            query = make_query(data="model:set:sanya-heretic:q4")
             with (
                 patch.object(model_switch, "MODEL_SWITCH_ALLOWED_IDS", {42}),
                 patch.object(model_switch, "MODEL_OVERRIDE_PATH", override),
@@ -162,7 +166,7 @@ class ModelSwitchHandlerTests(unittest.IsolatedAsyncioTestCase):
 
     async def test_callback_is_refused_for_non_owner(self):
         llm = FakeLLM()
-        query = make_query(user_id=7, data="model:set:1")
+        query = make_query(user_id=7, data="model:set:sanya-heretic:q4")
         with patch.object(model_switch, "MODEL_SWITCH_ALLOWED_IDS", {42}):
             await model_switch.cb_model(query, llm)
         self.assertEqual(llm.model, "sanya-huihui:latest")
@@ -187,6 +191,66 @@ class ModelSwitchHandlerTests(unittest.IsolatedAsyncioTestCase):
         self.assertIn(
             "base:latest", query.answer.await_args.args[0]
         )
+
+
+class ModelSwitchRegressionTests(unittest.IsolatedAsyncioTestCase):
+    async def test_callback_uses_name_when_model_order_changes(self):
+        class ReorderedLLM(FakeLLM):
+            async def list_models(self):
+                return [
+                    {"name": "sanya-heretic:q4", "size": 1},
+                    {"name": "sanya-huihui:latest", "size": 1},
+                ]
+
+        with tempfile.TemporaryDirectory() as root:
+            override = Path(root) / "model_override"
+            llm = ReorderedLLM()
+            query = make_query(data="model:set:sanya-heretic:q4")
+            with (
+                patch.object(model_switch, "MODEL_SWITCH_ALLOWED_IDS", {42}),
+                patch.object(model_switch, "MODEL_OVERRIDE_PATH", override),
+            ):
+                await model_switch.cb_model(query, llm)
+            self.assertEqual(llm.model, "sanya-heretic:q4")
+            self.assertIn(
+                "Модель переключена: sanya-heretic:q4",
+                query.answer.await_args.args[0],
+            )
+
+    async def test_long_model_name_uses_short_callback_token(self):
+        name = "x" * 80
+        models = [{"name": name, "size": 1}]
+        keyboard = model_switch._panel_keyboard(models, name)
+        button_data = keyboard.inline_keyboard[0][0].callback_data
+        self.assertLessEqual(len(button_data.encode("utf-8")), 64)
+        self.assertTrue(button_data.startswith("model:set:~"))
+        payload = button_data.removeprefix("model:set:")
+        self.assertEqual(
+            model_switch._resolve_callback_model(payload, [name]), name
+        )
+
+    async def test_unavailable_models_keep_panel_keyboard(self):
+        class DownLLM(FakeLLM):
+            async def list_models(self):
+                raise RuntimeError("down")
+
+        query = make_query(data="model:refresh")
+        query.message.reply_markup = SimpleNamespace(inline_keyboard=[])
+        with patch.object(model_switch, "MODEL_SWITCH_ALLOWED_IDS", {42}):
+            await model_switch.cb_model(query, DownLLM())
+        query.message.edit_text.assert_not_awaited()
+        self.assertTrue(query.answer.await_args.kwargs["show_alert"])
+
+    async def test_clear_override_failure_is_reported(self):
+        llm = FakeLLM()
+        message = make_message(text="/model default")
+        with (
+            patch.object(model_switch, "MODEL_SWITCH_ALLOWED_IDS", {42}),
+            patch.object(model_switch, "MODEL_NAME", "base:latest"),
+            patch.object(model_switch, "_clear_override", return_value=False),
+        ):
+            await model_switch.cmd_model(message, llm)
+        self.assertIn("не смог удалить", message.reply.await_args.args[0])
 
 
 class SettingsIntegrationTests(unittest.IsolatedAsyncioTestCase):
@@ -224,7 +288,12 @@ class SettingsIntegrationTests(unittest.IsolatedAsyncioTestCase):
             answer=AsyncMock(),
         )
         llm = FakeLLM()
-        with patch.object(Message, "edit_text", AsyncMock()) as edit:
+        with (
+            patch(
+                "sanya.handlers.reply_style.MODEL_SWITCH_ALLOWED_IDS", {42}
+            ),
+            patch.object(Message, "edit_text", AsyncMock()) as edit,
+        ):
             await update_settings(query, None, llm)
         edit.assert_awaited_once()
         self.assertIn("Текущая: sanya-huihui:latest", edit.await_args.args[0])

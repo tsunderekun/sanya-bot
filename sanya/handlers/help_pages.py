@@ -1,8 +1,12 @@
+import logging
+
 from aiogram import Router, types
-from aiogram.exceptions import TelegramBadRequest
+from aiogram.exceptions import TelegramAPIError, TelegramBadRequest
 from aiogram.filters import Command
 
 from .reply_style import button
+
+log = logging.getLogger(__name__)
 
 PAGES = {
     "start": (
@@ -95,7 +99,13 @@ async def help_page(query: types.CallbackQuery):
         await message.edit_text(text, reply_markup=keyboard(key), parse_mode="HTML")
     except TelegramBadRequest as error:
         if "message is not modified" not in str(error).lower():
-            raise
+            log.warning(
+                "Не удалось обновить страницу справки: %s", type(error).__name__
+            )
+    except TelegramAPIError as error:
+        log.warning(
+            "Не удалось обновить страницу справки: %s", type(error).__name__
+        )
 
 
 def make_router():

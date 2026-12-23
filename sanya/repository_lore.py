@@ -143,6 +143,7 @@ class LoreMixin:
             raise
         except Exception as e:
             logger.error(f"Ошибка массового удаления записей лора {entry_ids}: {e}")
+            return []
         return deleted
 
     def set_chat_lore(self, chat_id: int, title: str, chat_lore: str):

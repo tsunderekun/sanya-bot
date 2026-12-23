@@ -126,7 +126,12 @@ def _index_cases(report: dict) -> dict[tuple[Any, Any], dict]:
     for case in cases:
         if not isinstance(case, dict):
             raise ValueError("каждый кейс отчёта должен быть словарём")
-        index[(case.get("id"), case.get("seed"))] = case
+        key = (case.get("id"), case.get("seed"))
+        if key in index:
+            raise ValueError(
+                f"в отчёте повторяется пара (id, seed): {key!r}"
+            )
+        index[key] = case
     return index
 
 
@@ -155,12 +160,23 @@ def compare_reports(
     base_manifest = baseline.get("manifest")
     cand_manifest = candidate.get("manifest")
     if isinstance(base_manifest, dict) and isinstance(cand_manifest, dict):
-        for field in ("dataset_sha256", "model"):
+        for field in (
+            "dataset_sha256",
+            "prompts_sha256",
+            "system_prompt_sha256",
+            "model",
+            "think",
+            "seeds",
+            "temperature",
+            "top_p",
+            "top_k",
+            "num_predict",
+        ):
             if field == "model" and allow_model_change:
                 continue
             before = base_manifest.get(field)
             after = cand_manifest.get(field)
-            if before and after and before != after:
+            if before is not None and after is not None and before != after:
                 return {
                     "comparable": False,
                     "reason": (

@@ -44,6 +44,8 @@ def load_prompts(path: Path) -> list[str]:
             record = json.loads(line)
         except json.JSONDecodeError as exc:
             raise ValueError(f"{path.name}:{number}: invalid JSON: {exc}") from exc
+        if not isinstance(record, dict):
+            raise ValueError(f"{path.name}:{number}: expected a JSON object")
         text = ""
         messages = record.get("messages")
         if isinstance(messages, list):
@@ -92,7 +94,9 @@ def generate(
     teacher_system = (
         f"{system_prompt}\n\n{teacher_suffix}" if teacher_suffix else system_prompt
     )
-    stored_system = train_system_prompt or system_prompt
+    stored_system = (
+        system_prompt if train_system_prompt is None else train_system_prompt
+    )
     for index, prompt in enumerate(prompts, start=1):
         if prompt in skip:
             continue
@@ -112,10 +116,18 @@ def generate(
         except (OllamaError, OllamaTimeout) as exc:
             print(f"skip #{index}: {exc}", file=sys.stderr)
             continue
+        except Exception as exc:
+            print(
+                f"skip #{index}: {type(exc).__name__}: {exc}",
+                file=sys.stderr,
+            )
+            continue
         if len(answer) < min_chars:
             continue
         if len(answer) > max_chars:
-            answer = answer[:max_chars].rsplit(" ", 1)[0]
+            answer = answer[:max_chars].rsplit(" ", 1)[0].strip()
+        if len(answer) < min_chars:
+            continue
         row = {
             "messages": [
                 {"role": "system", "content": stored_system},
@@ -190,8 +202,13 @@ def _existing_prompts(path: Path) -> set[str]:
             record = json.loads(line)
         except json.JSONDecodeError:
             continue
-        for message in record.get("messages") or ():
-            if message.get("role") == "user":
+        if not isinstance(record, dict):
+            continue
+        messages = record.get("messages")
+        if not isinstance(messages, list):
+            continue
+        for message in messages:
+            if isinstance(message, dict) and message.get("role") == "user":
                 prompts.add(" ".join(str(message.get("content") or "").split()))
     return prompts
 
@@ -205,7 +222,11 @@ def main(argv: list[str] | None = None) -> int:
             print(f"error: {exc}", file=sys.stderr)
             return 1
     else:
-        system_prompt = default_teacher_prompt()
+        try:
+            system_prompt = default_teacher_prompt()
+        except ImportError as exc:
+            print(f"error: {exc}", file=sys.stderr)
+            return 1
     try:
         prompts = load_prompts(args.input)
     except (OSError, ValueError) as exc:

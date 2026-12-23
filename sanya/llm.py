@@ -24,7 +24,10 @@ from .prompts import SYSTEM_PROMPT
 log = logging.getLogger(__name__)
 thought_log = logging.getLogger("sanya.thinking")
 THINK_TAG = re.compile(
-    r"<\s*(/?)\s*think\b[^>]*>|<\|channel>[^\r\n]*?(?=<channel\|>|\r?\n|$)|<channel\|>|<\s*/?\s*think\b[^>]*$",
+    r"<\s*(/?)\s*think\b[^>]*>"
+    r"|<\|channel>\s*[^\s\r\n<]*"
+    r"|<channel\|>"
+    r"|<\s*/?\s*think\b[^>]*$",
     re.I,
 )
 
@@ -253,8 +256,11 @@ class Ollama:
             "options": {"num_ctx": 16384, "num_predict": 550, "temperature": 0.2},
         }
         try:
-            async with self._lock, asyncio.timeout(4):
-                raw, reason = await self._post(payload, timeout=4, log_response=False)
+            async with asyncio.timeout(4):
+                async with self._lock:
+                    raw, reason = await self._post(
+                        payload, timeout=4, log_response=False
+                    )
             result = json.loads(raw) if reason != "length" else None
             if not isinstance(result, dict) or result.keys() != {"prompt"}:
                 return ""

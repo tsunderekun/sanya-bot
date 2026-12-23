@@ -1,3 +1,5 @@
+import logging
+
 from aiogram import types
 from aiogram.enums import ChatType
 from aiogram.exceptions import TelegramAPIError, TelegramBadRequest
@@ -138,7 +140,14 @@ async def settings_view(db: Database, chat_id: int, view: str, *, page: int = 0)
                 for i, label in enumerate(STICKER_LABELS)
             ]
         )
-        rows.append([button("По умолчанию", f"{view}:sticker:default")])
+        rows.append(
+            [
+                button(
+                    f"{'✓ ' if level is None else ''}По умолчанию",
+                    f"{view}:sticker:default",
+                )
+            ]
+        )
     if view == "voice":
         chance = settings.voice_chance
         text.append(f"Голосовые: {'шанс ' + str(chance) + '%' if chance else 'выключены'}")
@@ -222,15 +231,21 @@ async def cmd_settings(message: types.Message, db: Database):
     await show_settings(message, db)
 
 
-async def edit_panel(message: types.Message, text: str, keyboard):
+async def edit_panel(message: types.Message, text: str, keyboard) -> bool:
     owner = _panel_owner(message)
     if owner is not None and keyboard is not None:
         keyboard = _with_panel_owner(keyboard, owner)
     try:
         await message.edit_text(text, reply_markup=keyboard, parse_mode=None)
+        return True
     except TelegramBadRequest as exc:
-        if "message is not modified" not in str(exc).lower():
-            raise
+        if "message is not modified" in str(exc).lower():
+            return True
+        logging.warning("Не удалось обновить панель настроек: %s", type(exc).__name__)
+        return False
+    except TelegramAPIError as exc:
+        logging.warning("Не удалось обновить панель настроек: %s", type(exc).__name__)
+        return False
 
 
 async def close_panel(query: types.CallbackQuery, msg: types.Message):
@@ -253,8 +268,10 @@ async def close_panel(query: types.CallbackQuery, msg: types.Message):
     except TelegramAPIError:
         pass
     try:
-        await edit_panel(msg, "Меню закрыто.", None)
+        closed = await edit_panel(msg, "Меню закрыто.", None)
     except TelegramAPIError:
+        closed = False
+    if not closed:
         await query.answer("Telegram не дал закрыть меню.", show_alert=True)
         return
     await query.answer()
@@ -274,6 +291,12 @@ async def update_settings(query: types.CallbackQuery, db: Database, llm=None):
         await show_settings(msg, db, owner=query.from_user.id)
         return
     if data == "model":
+        if (
+            query.from_user.id not in MODEL_SWITCH_ALLOWED_IDS
+            or msg.chat.type != ChatType.PRIVATE
+        ):
+            await query.answer("Переключение модели только для владельца.", show_alert=True)
+            return
         if llm is None:
             await query.answer("Открой /model", show_alert=True)
             return

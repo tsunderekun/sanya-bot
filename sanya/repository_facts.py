@@ -49,7 +49,7 @@ class FactsMixin:
                     FROM auto_observed_facts
                     WHERE entity_type = ? AND entity_id = ?
                         AND substr(fact_key, 1, length(?)) = ?
-                    ORDER BY mention_count DESC, last_seen DESC
+                    ORDER BY mention_count DESC, last_seen DESC, id DESC
                     LIMIT ?;
                 """,
                     (entity_type, entity_id, key_prefix, key_prefix, limit),
@@ -86,14 +86,17 @@ class FactsMixin:
         try:
             with self.connection as conn:
                 placeholders = ",".join("?" for _ in fact_ids)
-                scope = (
-                    " AND entity_type = 'chat' AND entity_id = ?"
-                    if chat_id is not None
-                    else ""
-                )
-                params = (
-                    (*fact_ids, chat_id) if chat_id is not None else tuple(fact_ids)
-                )
+                if chat_id is not None:
+                    prefix = self_fact_prefix(chat_id)
+                    scope = (
+                        " AND ((entity_type = 'chat' AND entity_id = ?)"
+                        " OR (entity_type = 'user'"
+                        " AND substr(fact_key, 1, length(?)) = ?))"
+                    )
+                    params = (*fact_ids, chat_id, prefix, prefix)
+                else:
+                    scope = ""
+                    params = tuple(fact_ids)
                 rows = conn.execute(
                     f"DELETE FROM auto_observed_facts WHERE id IN ({placeholders}){scope} RETURNING id, fact_text",
                     params,
@@ -137,7 +140,7 @@ class FactsMixin:
                     SELECT phrase, frequency, last_seen
                     FROM chat_phrase_frequency
                     WHERE chat_id = ? AND frequency >= 3
-                    ORDER BY frequency DESC, last_seen DESC
+                    ORDER BY frequency DESC, last_seen DESC, phrase ASC
                     LIMIT ?;
                 """,
                     (chat_id, limit),

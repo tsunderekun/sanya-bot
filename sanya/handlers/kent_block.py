@@ -1,5 +1,8 @@
+import logging
+
 from aiogram import BaseMiddleware, Router, types
 from aiogram.enums import ChatType
+from aiogram.exceptions import TelegramAPIError
 from aiogram.filters import Command, CommandObject
 
 from ..database import Database
@@ -17,15 +20,26 @@ class KentBlockMiddleware(BaseMiddleware):
         if (
             db is not None
             and message is not None
-            and message.chat.type in GROUPS
+            and getattr(getattr(message, "chat", None), "type", None) in GROUPS
             and user is not None
-            and await db.run(
-                Repository.is_kent_blocked, message.chat.id, user.id
-            )
         ):
-            if isinstance(event, types.CallbackQuery):
-                await event.answer()
-            return None
+            try:
+                blocked = await db.run(
+                    Repository.is_kent_blocked, message.chat.id, user.id
+                )
+            except Exception as exc:
+                logging.warning(
+                    "Не удалось проверить блокировку участника: %s",
+                    type(exc).__name__,
+                )
+                blocked = False
+            if blocked:
+                if isinstance(event, types.CallbackQuery):
+                    try:
+                        await event.answer()
+                    except TelegramAPIError:
+                        pass
+                return None
         return await handler(event, data)
 
 

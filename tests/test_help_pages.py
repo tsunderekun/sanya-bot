@@ -24,7 +24,7 @@ class HelpPageTests(unittest.IsolatedAsyncioTestCase):
         query.answer.assert_awaited_once()
         message.edit_text.assert_awaited_once()
 
-    async def test_other_bad_request_is_propagated(self):
+    async def test_other_bad_request_is_logged_and_ignored(self):
         message = SimpleNamespace(edit_text=AsyncMock())
         error = TelegramBadRequest(
             method=SimpleNamespace(method="editMessageText"),
@@ -36,8 +36,9 @@ class HelpPageTests(unittest.IsolatedAsyncioTestCase):
             message=message,
             answer=AsyncMock(),
         )
-        with self.assertRaises(TelegramBadRequest):
+        with self.assertLogs("sanya.handlers.help_pages", level="WARNING"):
             await help_page(query)
+        query.answer.assert_awaited_once()
 
 
 if __name__ == "__main__":

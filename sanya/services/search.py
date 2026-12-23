@@ -63,7 +63,9 @@ async def _search_searxng(query: str, max_results: int = 3) -> List[Dict[str, st
         "X-Real-IP": "127.0.0.1",
     }
     try:
-        async with httpx.AsyncClient(timeout=6.0) as client:
+        async with httpx.AsyncClient(
+            timeout=6.0, proxy=SEARCH_PROXY or None
+        ) as client:
             r = await client.get(endpoint, params=params, headers=headers)
             r.raise_for_status()
             data = r.json()

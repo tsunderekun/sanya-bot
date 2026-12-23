@@ -1,6 +1,7 @@
 import json
 
 QUEUED_TERMINAL_STATUSES = ("done", "failed", "cancelled")
+QUEUED_STATUSES = ("queued", "processing", *QUEUED_TERMINAL_STATUSES)
 
 
 class QueueMixin:
@@ -29,6 +30,7 @@ class QueueMixin:
                 "ON CONFLICT(chat_id, message_id) DO UPDATE SET "
                 "user_id = excluded.user_id, status = 'queued', "
                 "payload = excluded.payload, attempts = 0, "
+                "created_at = CURRENT_TIMESTAMP, "
                 "updated_at = CURRENT_TIMESTAMP",
                 (chat_id, message_id, user_id, payload),
             )
@@ -54,6 +56,8 @@ class QueueMixin:
     def set_queued_request_status(
         self, chat_id: int, message_id: int, status: str
     ) -> int:
+        if status not in QUEUED_STATUSES:
+            raise ValueError("Invalid queued request status")
         with self.connection as conn:
             if status in QUEUED_TERMINAL_STATUSES:
                 return conn.execute(
@@ -75,7 +79,8 @@ class QueueMixin:
                 "UPDATE queued_requests "
                 "SET status = 'processing', attempts = attempts + 1, "
                 "updated_at = CURRENT_TIMESTAMP "
-                "WHERE chat_id = ? AND message_id = ?",
+                "WHERE chat_id = ? AND message_id = ? "
+                "AND status IN ('queued', 'processing')",
                 (chat_id, message_id),
             ).rowcount
 

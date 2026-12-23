@@ -8,6 +8,7 @@ from __future__ import annotations
 
 import argparse
 import sys
+import traceback
 from pathlib import Path
 
 
@@ -67,13 +68,37 @@ def resolve_model_class(model_id: str, requested: str) -> str:
     return "causal"
 
 
+_TOKENIZER_FILES = (
+    "tokenizer_config.json",
+    "tokenizer.json",
+    "tokenizer.model",
+    "special_tokens_map.json",
+    "vocab.json",
+)
+
+
+def tokenizer_source(base: str, adapter: str) -> str:
+    adapter_path = Path(adapter)
+    if adapter_path.is_dir() and any(
+        (adapter_path / name).exists() for name in _TOKENIZER_FILES
+    ):
+        return str(adapter_path)
+    return base
+
+
 def main(argv: list[str] | None = None) -> int:
     args = build_parser().parse_args(argv)
+    if not Path(args.adapter).exists():
+        print(f"error: adapter not found: {args.adapter}", file=sys.stderr)
+        return 1
     try:
         import torch
         from peft import PeftModel
         from transformers import AutoTokenizer
 
+        if args.device == "cuda" and not torch.cuda.is_available():
+            print("error: --device cuda requested, but CUDA is not available", file=sys.stderr)
+            return 1
         dtype = torch.bfloat16 if args.dtype == "bf16" else torch.float16
         model_class = resolve_model_class(args.base, args.model_class)
         if model_class == "multimodal":
@@ -109,13 +134,14 @@ def main(argv: list[str] | None = None) -> int:
             output, safe_serialization=True, max_shard_size="3GB"
         )
         tokenizer = AutoTokenizer.from_pretrained(
-            args.base, trust_remote_code=True
+            tokenizer_source(args.base, args.adapter), trust_remote_code=True
         )
         tokenizer.save_pretrained(output)
         print(f"merged model saved: {output}")
         return 0
     except Exception as exc:
         print(f"error: {type(exc).__name__}: {exc}", file=sys.stderr)
+        traceback.print_exc()
         return 1
 
 

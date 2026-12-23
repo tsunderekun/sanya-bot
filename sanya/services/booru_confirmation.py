@@ -94,11 +94,19 @@ async def confirm_prompt_idea(callback: types.CallbackQuery, requests: RequestQu
         await callback.answer("Запрос устарел.")
         return
     message = item[0]
-    if not message.from_user or callback.from_user.id != message.from_user.id:
+    if (
+        callback.from_user is None
+        or not message.from_user
+        or callback.from_user.id != message.from_user.id
+    ):
         await callback.answer("Подтвердить может только автор запроса.")
         return
     del _idea_pending[token]
-    queued = await requests.enqueue(message, prompt_idea=True)
+    try:
+        queued = await requests.enqueue(message, prompt_idea=True)
+    except Exception:
+        _idea_pending[token] = item
+        raise
     await callback.answer(queued.rejection_message() or "Собираю идею.")
     try:
         await prompt.delete()
@@ -122,16 +130,24 @@ async def confirm_booru(callback: types.CallbackQuery, requests: RequestQueue):
     ):
         await callback.answer("Запрос устарел.")
         return
-    if not item.message.from_user or callback.from_user.id != item.message.from_user.id:
+    if (
+        callback.from_user is None
+        or not item.message.from_user
+        or callback.from_user.id != item.message.from_user.id
+    ):
         await callback.answer("Подтвердить может только автор запроса.")
         return
     del _pending[token]
-    queued = await requests.enqueue(
-        item.message,
-        force_booru_query=item.query,
-        booru_confirmed=True,
-        **({"slop": True} if item.slop else {}),
-    )
+    try:
+        queued = await requests.enqueue(
+            item.message,
+            force_booru_query=item.query,
+            booru_confirmed=True,
+            **({"slop": True} if item.slop else {}),
+        )
+    except Exception:
+        _pending[token] = item
+        raise
     await callback.answer(queued.rejection_message() or "Ищу.")
     try:
         await prompt.delete()

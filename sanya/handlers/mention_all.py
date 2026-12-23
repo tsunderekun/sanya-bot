@@ -18,6 +18,7 @@ log = logging.getLogger(__name__)
 _CALL = re.compile(r"^\s*@all(?=\s|$)", re.I)
 _COOLDOWN = 5 * 60
 _BATCH_SIZE = 20
+_MESSAGE_BUDGET = 4000
 _LOOKUP_CONCURRENCY = 4
 _GROUPS = (ChatType.GROUP, ChatType.SUPERGROUP)
 _CONSENT_ON = frozenset({"on", "вкл", "включить", "да", "+", "1"})
@@ -43,10 +44,22 @@ def _spawn(coro) -> asyncio.Task:
     return task
 
 
-async def wait_pending() -> None:
+async def wait_pending(timeout: float | None = None) -> None:
     """Wait for every background @all broadcast (tests, shutdown)."""
     while _running_tasks:
-        await asyncio.gather(*tuple(_running_tasks), return_exceptions=True)
+        tasks = tuple(_running_tasks)
+        if timeout is None:
+            await asyncio.gather(*tasks, return_exceptions=True)
+            return
+        try:
+            await asyncio.wait_for(
+                asyncio.gather(*tasks, return_exceptions=True), timeout=timeout
+            )
+        except asyncio.TimeoutError:
+            for task in tasks:
+                task.cancel()
+            await asyncio.gather(*tasks, return_exceptions=True)
+            return
 
 
 async def _reply_once(message: types.Message, text: str, **kwargs) -> bool:
@@ -295,24 +308,37 @@ async def _broadcast_mentions(
         mentions = [_mention(uid, *info) for uid, info in people.items()]
         total = await _member_count(bot, chat_id)
         roster_total = sum(1 for row in members if not row["is_bot"]) if members else 0
-        for start in range(0, len(mentions), _BATCH_SIZE):
-            header = ""
-            if not start:
-                header = f"Зову участников: {len(mentions)}"
-                if roster_total:
-                    header += f" из {roster_total}"
-                header += "\n"
-                if total:
-                    header += f"В группе {total}; "
-                header += "тегаю только тех, кто разрешил /allme on.\n"
-                if not members:
-                    header += "Список ещё собирается, зову только проверенных.\n"
-                if incomplete:
-                    header += "Telegram дал проверить не всех.\n"
-            await message.reply(
-                header + ", ".join(mentions[start : start + _BATCH_SIZE]),
-                parse_mode="HTML",
-            )
+        first_header = f"Зову участников: {len(mentions)}"
+        if roster_total:
+            first_header += f" из {roster_total}"
+        first_header += "\n"
+        if total:
+            first_header += f"В группе {total}; "
+        first_header += "тегаю только тех, кто разрешил /allme on.\n"
+        if not members:
+            first_header += "Список ещё собирается, зову только проверенных.\n"
+        if incomplete:
+            first_header += "Telegram дал проверить не всех.\n"
+        batches: list[str] = []
+        current: list[str] = []
+        for mention in mentions:
+            header = first_header if not batches and not current else ""
+            if (
+                current
+                and (
+                    len(current) >= _BATCH_SIZE
+                    or len(header + ", ".join(current + [mention])) > _MESSAGE_BUDGET
+                )
+            ):
+                batches.append(
+                    (first_header if not batches else "") + ", ".join(current)
+                )
+                current = []
+            current.append(mention)
+        if current:
+            batches.append((first_header if not batches else "") + ", ".join(current))
+        for batch in batches:
+            await message.reply(batch, parse_mode="HTML")
             sent += 1
     except asyncio.CancelledError:
         if not sent:

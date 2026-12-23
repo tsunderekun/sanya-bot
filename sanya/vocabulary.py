@@ -160,6 +160,17 @@ def select_words(
     return (found + (other[:4] if rofl else []))[:6]
 
 
+_PREFIX_STOPWORDS = frozenset(
+    {
+        "как", "тебя", "меня", "что", "это", "такое", "значит", "означает",
+        "кто", "где", "когда", "почему", "зачем", "у", "в", "на", "я", "ты",
+        "он", "она", "оно", "мы", "вы", "они", "и", "а", "но", "или", "за",
+        "для", "от", "до", "по", "с", "к", "о", "об", "про", "мне", "тебе",
+        "его", "её", "их", "мой", "твой", "свой",
+    }
+)
+
+
 def bare_definition(text: str) -> tuple[str, str] | None:
     """Resolve a standalone known phrase, allowing a one-letter typo.
 
@@ -171,7 +182,7 @@ def bare_definition(text: str) -> tuple[str, str] | None:
     if meaning:
         return term, meaning
     query = _tokens(term)
-    if len(query) < 2:
+    if len(query) < 2 or all(token in _PREFIX_STOPWORDS for token in query):
         return None
     for phrase, phrase_meaning in BUILTIN_INDEX.items():
         tokens = _tokens(phrase)
@@ -228,9 +239,16 @@ def builtin_definition(text: str) -> tuple[str, str] | None:
     for candidate in (term, term[:-1], term[:-2]):
         if len(candidate) < 4:
             continue
+        if candidate in BUILTIN_INDEX:
+            return candidate, BUILTIN_INDEX[candidate]
         found = [key for key in BUILTIN_INDEX if key.startswith(candidate)]
         if len(found) == 1:
             return found[0], BUILTIN_INDEX[found[0]]
+        if found:
+            shortest = min(found, key=len)
+            if all(len(key) == len(shortest) for key in found):
+                continue
+            return shortest, BUILTIN_INDEX[shortest]
     if re.search(
         r"(?i)\b(?:когда|в\s+какой\s+ситуации|почему|зачем|что\s+значит|что\s+такое)\b",
         text,

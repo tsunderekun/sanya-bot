@@ -108,7 +108,9 @@ def initialize(conn):
         conn.execute("ALTER TABLE chat_reply_modes RENAME TO chat_reply_modes_legacy")
         conn.execute(mode_schema)
         conn.execute(
-            "INSERT INTO chat_reply_modes SELECT chat_id, mode FROM chat_reply_modes_legacy"
+            "INSERT INTO chat_reply_modes SELECT chat_id, "
+            "CASE WHEN mode IN ('normal', 'rofl', 'safe') THEN mode ELSE 'normal' END "
+            "FROM chat_reply_modes_legacy"
         )
         conn.execute("DROP TABLE chat_reply_modes_legacy")
     else:

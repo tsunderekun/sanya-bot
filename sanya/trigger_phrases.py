@@ -1,11 +1,16 @@
 import re
+import unicodedata
+
+from .vocabulary import word_key
 
 
 def normalize_phrase(value: str) -> str:
-    return " ".join(value.casefold().split())
+    return word_key(value)
 
 
 def valid_trigger_phrase(value: str) -> bool:
+    if any(unicodedata.category(char) == "Cf" for char in value):
+        return False
     normalized = normalize_phrase(value)
     return (
         2 <= len(normalized) <= 48

@@ -25,7 +25,7 @@ async def dictionary_view(db: Database, chat_id: int, page: int):
     entries = [(word, meaning, "встроенное") for word, meaning in BUILTIN_WORDS]
     entries.extend((row["word"], row["meaning"], "из этого чата") for row in rows)
     last = max(0, (len(entries) - 1) // PAGE_SIZE)
-    page = min(page, last)
+    page = max(0, min(page, last))
     start = page * PAGE_SIZE
     lines = [f"Словарь · {page + 1}/{last + 1}", ""]
     lines.extend(
@@ -113,9 +113,7 @@ async def dictionary_button(query: types.CallbackQuery, db: Database):
                 ],
             ]
         )
-        await msg.edit_text(
-            f"Удалить слово «{row['word']}»?", parse_mode=None, reply_markup=keyboard
-        )
+        await edit_panel(msg, f"Удалить слово «{row['word']}»?", keyboard)
         return
     removed = await db.run(
         Repository.delete_chat_word,
@@ -124,9 +122,10 @@ async def dictionary_button(query: types.CallbackQuery, db: Database):
         expected_meaning=row["meaning"],
     )
     await query.answer("Удалено" if removed == "deleted" else "Запись уже изменилась")
-    await msg.edit_text(
+    await edit_panel(
+        msg,
         "Слово удалено." if removed == "deleted" else "Запись уже изменилась.",
-        reply_markup=panel_keyboard([[button("Словарь", "dict")]]),
+        panel_keyboard([[button("Словарь", "dict")]]),
     )
 
 
@@ -142,14 +141,12 @@ def is_dictionary_reply(message: types.Message, bot: types.User) -> bool:
 
 
 async def dictionary_reply(message: types.Message, db: Database):
-    if (
-        not message.from_user
-        or message.from_user.is_bot
-        or (
-            message.chat.type != ChatType.PRIVATE
-            and not await check_is_admin(message.chat, message.from_user.id)
-        )
+    if not message.from_user or message.from_user.is_bot:
+        return
+    if message.chat.type != ChatType.PRIVATE and not await check_is_admin(
+        message.chat, message.from_user.id
     ):
+        await message.reply("В группе словарь меняют только админы.")
         return
     word, sep, meaning = (message.text or "").partition("=")
     if not sep:
@@ -204,6 +201,15 @@ async def cmd_vocabulary(message: types.Message, db: Database):
 
     word = word_key(raw)
     meaning = BUILTIN_INDEX.get(word)
+    if meaning is None and "/" in word:
+        meaning = next(
+            (
+                BUILTIN_INDEX[part.strip()]
+                for part in word.split("/")
+                if part.strip() in BUILTIN_INDEX
+            ),
+            None,
+        )
     if meaning is None:
         rows = await db.run(Repository.list_chat_words, chat_id)
         meaning = next((r["meaning"] for r in rows if r["word"] == word), None)

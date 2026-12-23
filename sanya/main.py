@@ -177,6 +177,18 @@ async def main():
         except (OSError, UnicodeError):
             override = ""
         if override:
+            try:
+                names = {item["name"] for item in await llm.list_models()}
+                if names and override not in names:
+                    logging.warning(
+                        "model_override %r отсутствует в Ollama; игнорирую", override
+                    )
+                    override = ""
+            except Exception as exc:
+                logging.warning(
+                    "Не удалось проверить model_override: %s", type(exc).__name__
+                )
+        if override:
             llm.set_model(override)
         image_generation = None
         if os.getenv("IMAGE_GENERATION_ENABLED", "") == "1":
@@ -216,7 +228,15 @@ async def main():
                 image_generation=image_generation,
             )
         finally:
-            await requests.drain(timeout=SHUTDOWN_DRAIN_TIMEOUT_SECONDS)
+            if not await requests.drain(timeout=SHUTDOWN_DRAIN_TIMEOUT_SECONDS):
+                logging.warning(
+                    "Очередь не успела опустеть за %s с", SHUTDOWN_DRAIN_TIMEOUT_SECONDS
+                )
+            await asyncio.gather(
+                mention_all.wait_pending(SHUTDOWN_DRAIN_TIMEOUT_SECONDS),
+                sayby.wait_pending(SHUTDOWN_DRAIN_TIMEOUT_SECONDS),
+                return_exceptions=True,
+            )
             await requests.flush_persist()
             worker.cancel()
             sync.cancel()

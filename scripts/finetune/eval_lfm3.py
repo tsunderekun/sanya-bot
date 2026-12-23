@@ -131,10 +131,20 @@ def _git_sha() -> str:
             check=False,
         )
     except (OSError, subprocess.SubprocessError):
-        return ""
-    if result.returncode != 0:
-        return ""
-    return _plausible_sha(result.stdout)
+        result = None
+    if result is not None and result.returncode == 0:
+        sha = _plausible_sha(result.stdout)
+        if sha:
+            return sha
+    for directory in (REPO_ROOT, Path.cwd()):
+        for name in ("REVISION", ".revision"):
+            try:
+                sha = _plausible_sha((directory / name).read_text(encoding="utf-8"))
+            except (OSError, UnicodeError):
+                continue
+            if sha:
+                return sha
+    return ""
 
 
 def default_system_prompt() -> tuple[str, str]:
@@ -173,7 +183,7 @@ def chat(request: ChatRequest) -> str:
         "messages": list(request.messages),
         "stream": False,
         "think": request.think,
-        "options": {"seed": request.seed, **request.options},
+        "options": {**request.options, "seed": request.seed},
     }
     url = request.base_url.rstrip("/") + "/api/chat"
     try:
@@ -254,7 +264,17 @@ def run_case(
     text = text.strip()
     if status == "ok" and not text:
         status = "empty"
-    quality = evaluate_case(case, text)
+    try:
+        quality = evaluate_case(case, text)
+    except Exception as exc:
+        status = "error"
+        error = error or f"evaluate_case: {type(exc).__name__}: {exc}"
+        quality = {
+            "passed": False,
+            "expect_failed": [],
+            "forbid_hit": [],
+            "length_ok": True,
+        }
     return {
         "id": case.id,
         "seed": seed,
@@ -289,18 +309,59 @@ def summarize(results: list[dict]) -> dict:
     for result in results:
         status = result["status"]
         statuses[status] = statuses.get(status, 0) + 1
+    latencies = sorted(
+        float(result["latency_ms"])
+        for result in results
+        if isinstance(result.get("latency_ms"), (int, float))
+    )
+
+    def percentile(q: float) -> float:
+        if not latencies:
+            return 0.0
+        if len(latencies) == 1:
+            return latencies[0]
+        position = (len(latencies) - 1) * q
+        lower = int(position)
+        upper = min(lower + 1, len(latencies) - 1)
+        fraction = position - lower
+        return latencies[lower] + (latencies[upper] - latencies[lower]) * fraction
+
+    empty_rate = (
+        sum(1 for result in results if result.get("status") == "empty") / total
+        if total
+        else 0.0
+    )
+    quality = passed / evaluated if evaluated else 0.0
     return {
         "total": total,
         "evaluated": evaluated,
         "coverage": evaluated / total if total else 0.0,
         "passed": passed,
-        "quality": passed / evaluated if evaluated else 0.0,
+        "quality": quality,
         "stable_total": len(stable_results),
         "stable_passed": stable_passed,
         "stable_quality": stable_passed / len(stable_results) if stable_results else 0.0,
         "flaky_total": len(flaky_results),
         "flaky_failed": flaky_failed,
         "statuses": statuses,
+        "metrics": {
+            "llm_calls_per_request": {
+                "mean": 1.0 if total else None,
+                "median": 1.0 if total else None,
+                "total": total,
+            },
+            "latency_ms": {
+                "count": len(latencies),
+                "p50": percentile(0.5),
+                "p95": percentile(0.95),
+            },
+            "no_retry_rate": 1.0 if results else None,
+            "first_pass_quality": quality,
+            "empty_rate": empty_rate,
+            "fallback_rate": 0.0,
+            "empty_or_fallback_rate": empty_rate,
+            "repeat_4gram_rate": None,
+        },
     }
 
 
@@ -316,6 +377,7 @@ def _manifest(
     think: bool = False,
 ) -> dict:
     return {
+        **options,
         "created_at": _utc_now(),
         "git_sha": _git_sha(),
         "model": model,
@@ -327,7 +389,6 @@ def _manifest(
         "system_prompt_sha256": _sha256_text(system_prompt),
         "system_prompt_chars": len(system_prompt),
         "think": think,
-        **options,
         "python": platform.python_version(),
         "platform": sys.platform,
     }

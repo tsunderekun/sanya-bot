@@ -43,10 +43,22 @@ def _spawn(coro) -> asyncio.Task:
     return task
 
 
-async def wait_pending() -> None:
+async def wait_pending(timeout: float | None = None) -> None:
     """Wait for every background /sayby and /askby reply (tests, shutdown)."""
     while _background_tasks:
-        await asyncio.gather(*tuple(_background_tasks), return_exceptions=True)
+        tasks = tuple(_background_tasks)
+        if timeout is None:
+            await asyncio.gather(*tasks, return_exceptions=True)
+            return
+        try:
+            await asyncio.wait_for(
+                asyncio.gather(*tasks, return_exceptions=True), timeout=timeout
+            )
+        except asyncio.TimeoutError:
+            for task in tasks:
+                task.cancel()
+            await asyncio.gather(*tasks, return_exceptions=True)
+            return
 
 
 async def _reply_once(message: types.Message, text: str, **kwargs) -> bool:
@@ -102,11 +114,13 @@ async def cmd_sayby(message: types.Message, db: Database, llm: Ollama):
 
     text = remaining.strip()
     if not text and message.reply_to_message:
-        text = (
-            message.reply_to_message.text
-            or message.reply_to_message.caption
-            or ""
-        ).strip()
+        reply_author = getattr(message.reply_to_message, "from_user", None)
+        if reply_author is None or reply_author.id == target_id:
+            text = (
+                message.reply_to_message.text
+                or message.reply_to_message.caption
+                or ""
+            ).strip()
     if not text:
         await message.reply("Что сказать от его имени? /sayby @кент текст")
         return
@@ -150,11 +164,12 @@ async def _say_as_kent(message, llm, profile, examples, text, target_id, target_
         profile["first_name"] or profile["user_name"] or target_name or "Кент"
     )
     mention = f'<a href="tg://user?id={target_id}">{display}</a>'
-    await _reply_once(
+    if not await _reply_once(
         message,
         f"{mention}: {html.escape(answer)}",
         parse_mode="HTML",
-    )
+    ):
+        await _reply_once(message, _SAY_FAILURE)
 
 
 async def cmd_askby(message: types.Message, bot, db: Database, llm: Ollama):
@@ -176,11 +191,13 @@ async def cmd_askby(message: types.Message, bot, db: Database, llm: Ollama):
 
     text = remaining.strip()
     if not text and message.reply_to_message:
-        text = (
-            message.reply_to_message.text
-            or message.reply_to_message.caption
-            or ""
-        ).strip()
+        reply_author = getattr(message.reply_to_message, "from_user", None)
+        if reply_author is None or reply_author.id == target_id:
+            text = (
+                message.reply_to_message.text
+                or message.reply_to_message.caption
+                or ""
+            ).strip()
     if not text:
         await message.reply("Что спросить от его имени? /askby @кент текст")
         return
@@ -242,6 +259,7 @@ async def _ask_as_sanya(message, bot, llm, system, text, mode):
             getattr(message.chat, "id", 0),
             type(exc).__name__,
         )
+        await _reply_once(message, _ASK_FAILURE)
 
 
 def make_router() -> Router:

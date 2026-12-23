@@ -33,7 +33,7 @@ class ReplyModeTests(unittest.IsolatedAsyncioTestCase):
                     await db.run(Repository.get_chat_reply_mode, -100), "rofl"
                 )
                 await db.run(Repository.set_chat_reply_mode, -200, "safe")
-                with self.assertRaises(sqlite3.IntegrityError):
+                with self.assertRaises(ValueError):
                     await db.run(Repository.set_chat_reply_mode, -100, "invalid")
             async with Database(path) as db:
                 self.assertEqual(

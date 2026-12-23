@@ -300,6 +300,7 @@ class UsersMixin:
             raise
         except Exception as e:
             logger.error(f"Ошибка массового удаления фактов о кентах {entry_ids}: {e}")
+            return []
         return deleted
 
     def set_persona_notes(
@@ -455,6 +456,20 @@ class UsersMixin:
                     )
                     conn.execute(
                         "DELETE FROM kent_facts_entries WHERE user_id = ?", (user_id,)
+                    )
+                    conn.execute(
+                        "DELETE FROM chat_blocked_kents WHERE user_id = ?", (user_id,)
+                    )
+                    conn.execute(
+                        "DELETE FROM chat_members WHERE user_id = ?", (user_id,)
+                    )
+                    conn.execute(
+                        "DELETE FROM image_generation_access WHERE user_id = ?",
+                        (user_id,),
+                    )
+                    conn.execute(
+                        "DELETE FROM image_generation_user_quota WHERE user_id = ?",
+                        (user_id,),
                     )
                     cur_prof = conn.execute(
                         "DELETE FROM user_profiles WHERE user_id = ?", (user_id,)

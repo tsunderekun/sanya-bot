@@ -53,7 +53,7 @@ def _delta(value: Any) -> str:
 
 
 def _interval(low: Any, high: Any) -> str:
-    if isinstance(low, (int, float)) and isinstance(high, (int, float)):
+    if _is_number(low) and _is_number(high):
         return f"[{low * 100:+.1f}; {high * 100:+.1f}] п.п."
     return "—"
 
@@ -156,7 +156,9 @@ def _metrics_section(report: dict, summary: dict) -> list[str]:
     latency = metrics.get("latency_ms")
     queue_wait = metrics.get("queue_wait_ms")
 
-    no_retry = metrics.get("no_retry_rate", metrics.get("first_pass_success"))
+    no_retry = metrics.get("no_retry_rate")
+    if no_retry is None:
+        no_retry = metrics.get("first_pass_success")
     queue_wait_count = (
         queue_wait.get("count")
         if isinstance(queue_wait, dict)
@@ -262,14 +264,18 @@ def render_markdown(report: dict) -> str:
     return "\n".join(lines).rstrip() + "\n"
 
 
+def _count(value: Any) -> int:
+    return value if isinstance(value, int) and not isinstance(value, bool) else 0
+
+
 def _comparison_table(comparison: dict) -> list[str]:
     return [
         "| Метрика | Значение |",
         "| --- | --- |",
-        f"| pairs | {_escape(comparison.get('pairs', '—'))} |",
-        f"| wins | {_escape(comparison.get('wins', '—'))} |",
-        f"| losses | {_escape(comparison.get('losses', '—'))} |",
-        f"| ties | {_escape(comparison.get('ties', '—'))} |",
+        f"| pairs | {_count(comparison.get('pairs'))} |",
+        f"| wins | {_count(comparison.get('wins'))} |",
+        f"| losses | {_count(comparison.get('losses'))} |",
+        f"| ties | {_count(comparison.get('ties'))} |",
         f"| mcnemar_p | {_p_value(comparison.get('mcnemar_p'))} |",
         f"| mean_delta | {_delta(comparison.get('mean_delta'))} |",
         f"| 95% CI | {_interval(comparison.get('ci_low'), comparison.get('ci_high'))} |",
@@ -285,14 +291,9 @@ def compare_markdown(comparison: dict) -> str:
     помечается как слабый.
     """
     lines = ["# Paired comparison", ""]
-    pairs = comparison.get("pairs")
-    pairs = pairs if isinstance(pairs, int) else 0
-    wins = comparison.get("wins")
-    wins = wins if isinstance(wins, int) else 0
-    losses = comparison.get("losses")
-    losses = losses if isinstance(losses, int) else 0
-    ties = comparison.get("ties")
-    ties = ties if isinstance(ties, int) else 0
+    pairs = _count(comparison.get("pairs"))
+    wins = _count(comparison.get("wins"))
+    losses = _count(comparison.get("losses"))
 
     lines += _comparison_table(comparison)
 

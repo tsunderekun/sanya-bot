@@ -1,7 +1,9 @@
+import logging
 import re
 
 from ..config import ENABLE_WEB_SEARCH
 from ..intent import Mode, strip_leading_bot_call
+from .chat_directives import _is_llm_tech_error
 from .render import clean_response
 from .safe_mode import safe_reply
 
@@ -164,11 +166,15 @@ async def generate_help(
         + _FACTS
     )
     turns = [*previous, {"role": "user", "content": question}]
-    raw = await llm.generate(
-        turns, is_detailed_request=True, complete=True, system_prompt=system
-    )
+    try:
+        raw = await llm.generate(
+            turns, is_detailed_request=True, complete=True, system_prompt=system
+        )
+    except Exception as exc:
+        logging.warning("Ошибка LLM в справке: %s", type(exc).__name__)
+        raw = ""
     text, _, _ = clean_response(raw, Mode.DETAIL)
-    if text and safe_reply(text) and not text.startswith("Там сетка антон походу"):
+    if text and safe_reply(text) and not _is_llm_tech_error(text):
         return text
     return (
         "Не получилось ответить своими словами. Список команд и разделов есть в /help."

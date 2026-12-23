@@ -323,6 +323,7 @@ def english_prompt_sections(sections: dict[str, str]) -> bool:
 def clean_response(
     text: str, mode: Mode, *, code_only: bool = False
 ) -> tuple[str, str | None, bool]:
+    text = text.replace("\r\n", "\n").replace("\r", "\n")
     if mode is Mode.PROMPT:
         sections = prompt_sections(text)
         if english_prompt_sections(sections):
@@ -402,6 +403,7 @@ def valid_output(text: str, mode: Mode) -> bool:
         return bool(text)
     if mode is Mode.PROMPT:
         return english_prompt_sections(prompt_sections(text))
+    found = False
     for lang, body in _parts(text):
         if (
             not lang
@@ -409,13 +411,19 @@ def valid_output(text: str, mode: Mode) -> bool:
             or lang.lower() in ("prompt", "text", "console", "output")
         ):
             continue
-        if lang.lower() in ("python", "py", "python3"):
+        found = True
+        normalized = lang.lower()
+        if normalized in ("python", "py", "python3"):
             try:
                 compile(body, "<ollama>", "exec")
             except (SyntaxError, ValueError):
                 return False
-        return True
-    return False
+        elif normalized == "json":
+            try:
+                json.loads(body)
+            except (json.JSONDecodeError, ValueError):
+                return False
+    return found
 
 
 _MESSAGE_BUDGET = 3800
@@ -425,13 +433,13 @@ def _utf16_length(text: str) -> int:
     return len(text.encode("utf-16-le")) // 2
 
 
-def _split_prose(text: str):
-    while _utf16_length(text) > _MESSAGE_BUDGET:
+def _split_prose(text: str, budget: int = _MESSAGE_BUDGET):
+    while _utf16_length(text) > budget:
         # Slice before escaping to keep HTML entities and tags intact.
         units = end = 0
-        for char in text[:_MESSAGE_BUDGET]:
+        for char in text[:budget]:
             units += 1 + (ord(char) > 0xFFFF)
-            if units > _MESSAGE_BUDGET:
+            if units > budget:
                 break
             end += 1
         cut = text.rfind("\n", end // 2, end + 1)
@@ -452,14 +460,32 @@ def _split_prose(text: str):
 
 
 def _pack_prose(body: str) -> list[str]:
+    def fitted(paragraph: str):
+        pending = list(_split_prose(paragraph))
+        while pending:
+            raw = pending.pop(0)
+            if not (rendered := render_compact_reply(raw)):
+                continue
+            rendered_len = _utf16_length(rendered)
+            if rendered_len <= _MESSAGE_BUDGET:
+                yield rendered
+                continue
+            raw_len = max(1, _utf16_length(raw))
+            smaller = max(
+                1, min(_MESSAGE_BUDGET - 1, _MESSAGE_BUDGET * raw_len // rendered_len)
+            )
+            pieces = list(_split_prose(raw, budget=smaller))
+            if len(pieces) <= 1:
+                middle = max(1, len(raw) // 2)
+                pieces = [raw[:middle], raw[middle:]]
+            pending[:0] = [piece for piece in pieces if piece]
+
     chunks = []
     page = []
     used = 0
     for paragraph in re.split(r"\n\s*\n", body.strip()):
-        for part in _split_prose(paragraph):
-            if not (rendered := render_compact_reply(part)):
-                continue
-            size = _utf16_length(part)
+        for rendered in fitted(paragraph):
+            size = _utf16_length(rendered)
             if page and used + 2 + size > _MESSAGE_BUDGET:
                 chunks.append("\n\n".join(page))
                 page = []
@@ -511,6 +537,29 @@ def _pack_chat_lines(lines: list[str]) -> list[str]:
     return messages[:2]
 
 
+def _split_code(body: str, budget: int) -> list[str]:
+    parts = []
+    remaining = body
+    while remaining:
+        lo, hi = 0, len(remaining)
+        while lo < hi:
+            mid = (lo + hi + 1) // 2
+            if _utf16_length(html.escape(remaining[:mid])) <= budget:
+                lo = mid
+            else:
+                hi = mid - 1
+        if lo == len(remaining):
+            parts.append(remaining)
+            break
+        end = max(1, lo)
+        cut = remaining.rfind("\n", 0, end + 1)
+        if cut > 0:
+            end = cut
+        parts.append(remaining[:end])
+        remaining = remaining[end:]
+    return parts
+
+
 def render_messages(text: str, *, detailed: bool) -> list[str]:
     if not detailed:
         lines = [line for line in render_compact_reply(text).splitlines() if line.strip()][:4]
@@ -519,10 +568,13 @@ def render_messages(text: str, *, detailed: bool) -> list[str]:
     for lang, body in _parts(text):
         if lang is None:
             chunks.extend(_pack_prose(body))
-        elif _utf16_length(body) <= _MESSAGE_BUDGET:
-            chunks.append(
-                f'<pre><code class="language-{lang}">{html.escape(body)}</code></pre>'
-            )
+            continue
+        escaped_lang = html.escape(lang, quote=True)
+        opening = f'<pre><code class="language-{escaped_lang}">'
+        closing = "</code></pre>"
+        overhead = _utf16_length(opening + closing)
+        for part in _split_code(body, max(1, _MESSAGE_BUDGET - overhead)):
+            chunks.append(opening + html.escape(part) + closing)
     return chunks
 
 

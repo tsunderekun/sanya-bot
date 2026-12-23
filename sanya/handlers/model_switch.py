@@ -1,6 +1,8 @@
 """Owner-only private-chat model switch with an inline menu."""
 
+import hashlib
 import logging
+import os
 
 from aiogram import F, Router, types
 from aiogram.enums import ChatType
@@ -30,20 +32,47 @@ def _resolve_model(argument: str, names: list[str]) -> str | None:
     return matches[0] if len(matches) == 1 else None
 
 
+def _callback_token(name: str) -> str:
+    return hashlib.sha1(name.encode("utf-8")).hexdigest()[:16]
+
+
+def _callback_data(name: str) -> str:
+    data = f"{PREFIX}set:{name}"
+    if len(data.encode("utf-8")) <= 64:
+        return data
+    return f"{PREFIX}set:~{_callback_token(name)}"
+
+
+def _resolve_callback_model(payload: str, names: list[str]) -> str | None:
+    if payload.startswith("~"):
+        token = payload[1:]
+        matches = [name for name in names if _callback_token(name) == token]
+        return matches[0] if len(matches) == 1 else None
+    return payload if payload in names else None
+
+
 def _persist(name: str) -> bool:
+    tmp = MODEL_OVERRIDE_PATH.with_name(MODEL_OVERRIDE_PATH.name + ".tmp")
     try:
         MODEL_OVERRIDE_PATH.parent.mkdir(parents=True, exist_ok=True)
-        MODEL_OVERRIDE_PATH.write_text(name, encoding="utf-8")
+        tmp.write_text(name, encoding="utf-8")
+        os.replace(tmp, MODEL_OVERRIDE_PATH)
         return True
     except OSError:
+        try:
+            tmp.unlink(missing_ok=True)
+        except OSError:
+            pass
         return False
 
 
-def _clear_override() -> None:
+def _clear_override() -> bool:
     try:
         MODEL_OVERRIDE_PATH.unlink(missing_ok=True)
+        return True
     except OSError:
-        pass
+        logging.warning("Не удалось удалить сохранённый override модели")
+        return False
 
 
 def _report(name: str, saved: bool = True) -> str:
@@ -64,12 +93,12 @@ def _panel_text(models: list[dict], current: str) -> str:
 def _panel_keyboard(models: list[dict], current: str) -> types.InlineKeyboardMarkup:
     rows: list[list[types.InlineKeyboardButton]] = []
     row: list[types.InlineKeyboardButton] = []
-    for index, model in enumerate(models[:PANEL_LIMIT]):
+    for model in models[:PANEL_LIMIT]:
         name = model["name"]
         label = ("✓ " if name == current else "") + name
         row.append(
             types.InlineKeyboardButton(
-                text=label[:60], callback_data=f"{PREFIX}set:{index}"
+                text=label[:60], callback_data=_callback_data(name)
             )
         )
         if len(row) == 2:
@@ -124,7 +153,9 @@ async def _edit_panel(message, text: str, keyboard) -> None:
         await message.edit_text(text, reply_markup=keyboard, parse_mode=None)
     except TelegramBadRequest as exc:
         if "message is not modified" not in str(exc).lower():
-            raise
+            logging.warning("Не удалось обновить панель модели: %s", type(exc).__name__)
+    except TelegramAPIError as exc:
+        logging.warning("Не удалось обновить панель модели: %s", type(exc).__name__)
 
 
 async def cmd_model(message: types.Message, llm: Ollama):
@@ -144,8 +175,13 @@ async def cmd_model(message: types.Message, llm: Ollama):
 
     if argument.casefold() in ("default", "reset", "сброс", "умолчание"):
         llm.set_model(MODEL_NAME)
-        _clear_override()
-        await message.reply(f"Вернул модель по умолчанию: {MODEL_NAME}. Всё ок.")
+        cleared = _clear_override()
+        suffix = (
+            " Всё ок."
+            if cleared
+            else " Но не смог удалить сохранённый override — после перезапуска может вернуться старая модель."
+        )
+        await message.reply(f"Вернул модель по умолчанию: {MODEL_NAME}.{suffix}")
         return
 
     models = await _fetch_models(llm)
@@ -176,13 +212,18 @@ async def cb_model(query: types.CallbackQuery, llm: Ollama, db=None):
     data = (query.data or "").removeprefix(PREFIX)
 
     if data == "close":
+        closed = False
         try:
-            if await message.delete():
-                await query.answer()
-                return
+            closed = bool(await message.delete())
         except TelegramAPIError:
             pass
+        if not closed:
+            try:
+                await _edit_panel(message, "Меню закрыто.", None)
+            except TelegramAPIError:
+                pass
         await query.answer()
+        return
 
     elif data == "back":
         if db is None:
@@ -195,39 +236,53 @@ async def cb_model(query: types.CallbackQuery, llm: Ollama, db=None):
 
     elif data == "refresh":
         text, keyboard = await model_view(llm)
+        if keyboard is None:
+            await query.answer(text, show_alert=True)
+            return
         await query.answer()
         await _edit_panel(message, text, keyboard)
 
     elif data == "reset":
         llm.set_model(MODEL_NAME)
-        _clear_override()
+        cleared = _clear_override()
+        suffix = (
+            "Всё ок."
+            if cleared
+            else "Но не смог удалить сохранённый override."
+        )
         await query.answer(
-            f"Вернул модель по умолчанию: {MODEL_NAME}. Всё ок.", show_alert=True
+            f"Вернул модель по умолчанию: {MODEL_NAME}. {suffix}", show_alert=True
         )
         text, keyboard = await model_view(llm)
+        if keyboard is None:
+            await _edit_panel(
+                message,
+                f"Модель сброшена на {MODEL_NAME}. Список моделей сейчас недоступен.",
+                getattr(message, "reply_markup", None),
+            )
+            return
         await _edit_panel(message, text, keyboard)
 
     elif data.startswith("set:"):
-        raw_index = data.removeprefix("set:")
-        if not (raw_index.isascii() and raw_index.isdecimal() and len(raw_index) <= 3):
-            await query.answer("Кнопка устарела")
-            return
+        payload = data.removeprefix("set:")
         models = await _fetch_models(llm)
         if models is None:
             await query.answer(
                 "Не смог получить список моделей от Ollama.", show_alert=True
             )
             return
-        index = int(raw_index)
-        if index >= len(models):
+        name = _resolve_callback_model(payload, [model["name"] for model in models])
+        if not name:
             await query.answer("Список моделей обновился, открой /model", show_alert=True)
             return
-        name = models[index]["name"]
         llm.set_model(name)
         saved = _persist(name)
         await query.answer(_report(name, saved), show_alert=True)
-        text, keyboard = await model_view(llm)
-        await _edit_panel(message, text, keyboard)
+        await _edit_panel(
+            message,
+            _panel_text(models, name),
+            _panel_keyboard(models, name),
+        )
 
     else:
         await query.answer("Кнопка устарела")

@@ -1,0 +1,420 @@
+import sqlite3
+import tempfile
+import unittest
+from datetime import datetime, timezone
+from pathlib import Path
+from types import SimpleNamespace
+from unittest.mock import AsyncMock, patch
+
+from aiogram.enums import ChatType
+from aiogram.types import Chat, Message, User
+
+from sanya.addressing import fetch_bot_user, resolve_addressing
+from sanya.database import Database
+from sanya.handlers.hardware import cmd_hardware
+from sanya.handlers.memory import cmd_forgetme
+from sanya.intent import Mode
+from sanya.lore import INITIAL_KENTS_PROFILES
+from sanya.observations import extract_self_facts
+from sanya.repository import Repository
+from sanya.schema import initialize
+from sanya.services.announcement_facts import Fact, collect_pinned_facts, missing_facts
+from sanya.services.booru_confirmation import PREFIX, _Pending, _pending, confirm_booru
+from sanya.services.chat_reply import drop_unrequested_advice
+from sanya.services.render import render_messages, valid_output
+from sanya.trigger_phrases import (
+    matches_trigger_phrase,
+    normalize_phrase,
+    valid_trigger_phrase,
+)
+from sanya.vocabulary import bare_definition, builtin_definition
+from scripts.eval.collect_failures import is_failure
+from scripts.eval.report import _interval, _metrics_section, compare_markdown
+from scripts.eval.stats import compare_reports
+from scripts.finetune.distill_teacher import generate as distill_generate
+from scripts.finetune.distill_teacher import load_prompts
+from scripts.finetune.merge_lora import main as merge_main
+from scripts.finetune.merge_lora import tokenizer_source
+
+
+class AddressingRegressions(unittest.IsolatedAsyncioTestCase):
+    def make_message(self, **extra):
+        values = dict(
+            text=None,
+            caption=None,
+            chat=SimpleNamespace(id=-100, type=ChatType.GROUP),
+            reply_to_message=None,
+            photo=None,
+            sticker=None,
+            voice=None,
+            video=None,
+            animation=None,
+            document=None,
+            audio=None,
+            video_note=None,
+            from_user=SimpleNamespace(id=1),
+            message_id=1,
+        )
+        values.update(extra)
+        return SimpleNamespace(**values)
+
+    async def test_voice_and_reply_sticker_are_not_dropped_as_empty(self):
+        bot = SimpleNamespace(get_me=AsyncMock(return_value=SimpleNamespace(id=9)))
+        message = self.make_message(voice=SimpleNamespace(file_id="v"))
+        addressing = await resolve_addressing(message, bot=bot)
+        self.assertIsNotNone(addressing)
+        self.assertTrue(addressing.has_media)
+
+        reply = SimpleNamespace(
+            sticker=SimpleNamespace(emoji="🐳", set_name="whales"), from_user=None
+        )
+        message = self.make_message(reply_to_message=reply)
+        addressing = await resolve_addressing(message, bot=bot)
+        self.assertIsNotNone(addressing)
+        self.assertTrue(addressing.has_reply_sticker)
+
+    async def test_bot_identity_supports_me_and_survives_get_me_errors(self):
+        bot = SimpleNamespace(me=AsyncMock(return_value=SimpleNamespace(id=9)))
+        self.assertEqual((await fetch_bot_user(bot)).id, 9)
+
+        async def broken():
+            raise RuntimeError("network")
+
+        self.assertIsNone(
+            await fetch_bot_user(SimpleNamespace(get_me=broken))
+        )
+
+
+class ObservationAndFactsRegressions(unittest.TestCase):
+    def test_self_fact_is_updated_when_addressing_bot(self):
+        self.assertEqual(
+            dict(extract_self_facts("Саня, у меня RTX 4080")),
+            {"hardware_gpu": "Видеокарта: RTX 4080"},
+        )
+
+    def test_hall_after_time_is_not_confused_with_hour(self):
+        facts = collect_pinned_facts(
+            [{"role": "user", "content": "Собираемся 18:30 зал 3, афиша «Кот»"}],
+            "Напиши текст афиши",
+        )
+        values = {fact.kind: fact.value for fact in facts}
+        self.assertEqual(values["hall"], "3")
+        self.assertEqual(values["time"], "18:30")
+        self.assertEqual(
+            missing_facts("В 18:30, зал 3, выступает кот", [Fact("title", "Кот")]),
+            [],
+        )
+        self.assertTrue(
+            missing_facts("который час", [Fact("title", "Кот")]),
+        )
+
+
+class HardwareAndMemoryRegressions(unittest.IsolatedAsyncioTestCase):
+    async def test_hardware_reply_to_kent_and_self_facts_for_member(self):
+        message = SimpleNamespace(
+            text="/железо",
+            reply=AsyncMock(),
+            chat=SimpleNamespace(id=-100),
+            from_user=SimpleNamespace(id=7),
+            reply_to_message=SimpleNamespace(
+                from_user=SimpleNamespace(id=next(iter(INITIAL_KENTS_PROFILES)))
+            ),
+        )
+        db = SimpleNamespace(run=AsyncMock())
+        await cmd_hardware(message, db)
+        self.assertNotIn("Не нашёл", message.reply.await_args.args[0])
+
+        message.reply_to_message = SimpleNamespace(from_user=SimpleNamespace(id=8))
+        db.run.return_value = [
+            {"fact_key": "self_report:-100:hardware_gpu", "fact_text": "RTX 3070"}
+        ]
+        await cmd_hardware(message, db)
+        self.assertIn("RTX 3070", message.reply.await_args.args[0])
+        self.assertIn("С его слов", message.reply.await_args.args[0])
+
+    async def test_forgetme_reply_without_author_does_not_clear_caller(self):
+        message = SimpleNamespace(
+            text="/forgetme",
+            chat=SimpleNamespace(id=-100, type=ChatType.SUPERGROUP),
+            from_user=SimpleNamespace(id=7, username="admin", first_name="Admin"),
+            reply_to_message=SimpleNamespace(from_user=None),
+            reply=AsyncMock(),
+        )
+        db = SimpleNamespace(run=AsyncMock())
+        with patch(
+            "sanya.handlers.memory.check_is_admin", AsyncMock(return_value=True)
+        ):
+            await cmd_forgetme(message, db)
+        self.assertIn("Не понял", message.reply.await_args.args[0])
+        db.run.assert_not_awaited()
+
+
+class DatabaseRegressions(unittest.IsolatedAsyncioTestCase):
+    async def test_memory_database_and_lifecycle_errors(self):
+        db = Database(":memory:")
+        with self.assertRaises(RuntimeError):
+            await db.run(Repository.get_chat_reply_mode, 1)
+        async with db:
+            self.assertEqual(await db.run(Repository.get_chat_reply_mode, 1), "normal")
+        with self.assertRaises(RuntimeError):
+            await db.run(Repository.get_chat_reply_mode, 1)
+        await db.__aexit__(None, None, None)  # double close is safe
+
+    async def test_two_connections_share_file(self):
+        with tempfile.TemporaryDirectory() as root:
+            path = Path(root) / "two.db"
+            async with Database(path) as first, Database(path) as second:
+                await first.run(Repository.register_member_sync_chat, -100, "A")
+                self.assertEqual(
+                    await second.run(Repository.get_chat_reply_mode, -100), "normal"
+                )
+                await second.run(Repository.set_chat_reply_mode, -100, "safe")
+                self.assertEqual(
+                    await first.run(Repository.get_chat_reply_mode, -100), "safe"
+                )
+
+
+class RenderAndTextRegressions(unittest.TestCase):
+    def test_html_escaping_does_not_overflow_message_budget(self):
+        text = "&" * 3800
+        chunks = render_messages(text, detailed=True)
+        self.assertGreater(len(chunks), 1)
+        for chunk in chunks:
+            self.assertLessEqual(len(chunk.encode("utf-16-le")) // 2, 3800)
+
+    def test_large_code_block_is_chunked_without_losing_code(self):
+        body = "\n".join(f"line {i} {'x' * 80}" for i in range(100))
+        chunks = render_messages(f"```python\n{body}\n```", detailed=True)
+        self.assertGreater(len(chunks), 1)
+        self.assertTrue(all(chunk.startswith("<pre>") for chunk in chunks))
+        joined = "".join(chunks)
+        self.assertEqual(joined.count("&lt;") , 0)
+        self.assertIn("line 0", joined)
+        self.assertIn("line 99", joined)
+        for chunk in chunks:
+            self.assertLessEqual(len(chunk.encode("utf-16-le")) // 2, 3900)
+
+    def test_valid_output_checks_json_block(self):
+        self.assertFalse(valid_output('```json\n{"a": }\n```', Mode.CODE))
+        self.assertTrue(valid_output('```json\n{"a": 1}\n```', Mode.CODE))
+
+    def test_trigger_phrase_normalization_matches_vocabulary(self):
+        self.assertEqual(normalize_phrase("  Ёлка  ‑  бот "), "елка - бот")
+        self.assertTrue(matches_trigger_phrase("Саня-бот", "саня‑бот"))
+        self.assertFalse(valid_trigger_phrase("эй\u200bбрат"))
+
+    def test_builtin_and_bare_definition_edges(self):
+        self.assertEqual(builtin_definition("что за сотика?")[0], "сотик")
+        self.assertIsNone(bare_definition("как тебя"))
+        self.assertEqual(bare_definition("Меня ебют")[0], "меня ебут или сосал")
+
+    def test_unrequested_advice_keeps_first_line(self):
+        text = (
+            "Проверь драйвер и переустанови всё полностью, это очень длинная "
+            "рекомендация которая не должна была попасть в ответ компьютеру"
+        )
+        self.assertEqual(drop_unrequested_advice(text), text.strip())
+
+
+class RepositoryRegressions(unittest.TestCase):
+    def setUp(self):
+        self.conn = sqlite3.connect(":memory:")
+        self.conn.row_factory = sqlite3.Row
+        initialize(self.conn)
+        self.repo = Repository(self.conn)
+
+    def tearDown(self):
+        self.conn.close()
+
+    def test_default_pack_protected_even_with_zero_flag(self):
+        self.repo.add_sticker_pack("BasePack", "Старый заголовок", is_default=False)
+        with self.conn:
+            self.conn.execute(
+                "INSERT OR IGNORE INTO sticker_packs (pack_name, title, is_default) "
+                "VALUES ('BasePack', 'Старый заголовок', 0)"
+            )
+        self.repo.add_sticker_pack("BasePack", "Новый заголовок")
+        row = self.conn.execute(
+            "SELECT title FROM sticker_packs WHERE pack_name = 'BasePack'"
+        ).fetchone()
+        self.assertEqual(row["title"], "Старый заголовок")
+
+    def test_queue_status_guards_and_reenqueue_timestamp(self):
+        self.repo.save_queued_request(-100, 1, "{}", 7)
+        with self.conn:
+            self.conn.execute(
+                "UPDATE queued_requests SET created_at = datetime('now', '-30 hours')"
+            )
+        self.repo.finish_queued_request(-100, 1, "done")
+        self.assertEqual(self.repo.begin_queued_request(-100, 1), 0)
+        with self.assertRaises(ValueError):
+            self.repo.set_queued_request_status(-100, 1, "typo")
+        self.repo.save_queued_request(-100, 1, "{}", 7)
+        row = self.repo.get_queued_request(-100, 1)
+        cutoff = self.conn.execute(
+            "SELECT created_at > datetime('now', '-1 hours') FROM queued_requests"
+        ).fetchone()[0]
+        self.assertEqual(cutoff, 1)
+        self.assertEqual(row["status"], "queued")
+
+    def test_chat_members_deduplicate_user_id(self):
+        self.repo.replace_chat_members(
+            -100,
+            [
+                (2, "Аня", "", "", False),
+                (2, "Аня2", "", "", False),
+                (3, "Боря", "", "", False),
+            ],
+        )
+        roster = self.repo.get_member_roster(-100)["members"]
+        self.assertEqual(len(roster), 2)
+        self.assertEqual(
+            next(row["first_name"] for row in roster if row["user_id"] == 2),
+            "Аня2",
+        )
+
+    def test_clear_profile_removes_extra_tables(self):
+        self.repo.record_auto_fact("user", 7, "self_report:-100:hardware_gpu", "RTX")
+        self.repo.set_kent_blocked(-100, 7, True)
+        self.repo.replace_chat_members(-100, [(7, "A", "", "", False)])
+        self.repo.request_draw_access(-100, 7, "a" * 22)
+        self.assertEqual(self.repo.clear_user_data(7, delete_profile=True), (0, False))
+        self.assertFalse(self.repo.is_kent_blocked(-100, 7))
+        self.assertEqual(self.repo.get_member_roster(-100)["members"], [])
+        self.assertIsNone(self.repo.get_draw_access(-100, 7))
+
+
+class ServiceRegressions(unittest.IsolatedAsyncioTestCase):
+    async def test_booru_confirmation_restores_token_if_enqueue_fails(self):
+        group = Chat(id=-10, type="group")
+        author = User(id=7, is_bot=False, first_name="Author")
+        prompt = Message(
+            message_id=8, date=datetime.now(timezone.utc), chat=group
+        )
+        message = SimpleNamespace(
+            chat=group,
+            from_user=author,
+            sender_chat=None,
+            reply=AsyncMock(return_value=prompt),
+        )
+        token = "tok-enqueue-fail"
+        _pending[token] = _Pending(message, 8, "cat", float("inf"), False)
+        self.addCleanup(lambda: _pending.pop(token, None))
+        callback = SimpleNamespace(
+            data=PREFIX + token,
+            message=prompt,
+            from_user=author,
+            answer=AsyncMock(),
+        )
+        requests = SimpleNamespace(enqueue=AsyncMock(side_effect=RuntimeError("boom")))
+        with self.assertRaises(RuntimeError):
+            await confirm_booru(callback, requests)
+        self.assertIn(token, _pending)
+
+    async def test_dialogue_notes_clamps_lore_level(self):
+        with tempfile.TemporaryDirectory() as root:
+            async with Database(Path(root) / "notes.db") as db:
+                await db.run(
+                    Repository.add_chat_lore_entry,
+                    -100,
+                    "Чат",
+                    "Тема турнира по шахматам.",
+                    1,
+                )
+                from sanya.services.dialogue_notes import _collect
+
+                notes, _ = await db.run(
+                    _collect, 7, -100, "расскажи про шахматы", False, lore_level=99
+                )
+                self.assertIsInstance(notes, list)
+                notes, _ = await db.run(
+                    _collect, 7, -100, "расскажи про шахматы", False, lore_level=-5
+                )
+                self.assertIsInstance(notes, list)
+
+
+class ScriptRegressions(unittest.TestCase):
+    def test_eval_stats_rejects_duplicate_pairs_and_manifest_drift(self):
+        case = {"id": "a", "seed": 42, "status": "ok", "quality": {"passed": True}}
+        duplicate = {"cases": [case, case]}
+        with self.assertRaises(ValueError):
+            compare_reports(duplicate, duplicate)
+        baseline = {
+            "manifest": {"dataset_sha256": "x", "prompts_sha256": "p1"},
+            "cases": [case, {**case, "seed": 43}],
+        }
+        candidate = {
+            "manifest": {"dataset_sha256": "x", "prompts_sha256": "p2"},
+            "cases": [case, {**case, "seed": 43}],
+        }
+        result = compare_reports(baseline, candidate)
+        self.assertFalse(result["comparable"])
+        self.assertIn("prompts_sha256", result["reason"])
+
+    def test_report_interval_rejects_bool_and_falls_back_metrics(self):
+        self.assertEqual(_interval(True, 0.5), "—")
+        section = "\n".join(
+            _metrics_section(
+                {},
+                {"metrics": {"no_retry_rate": None, "first_pass_success": 0.5}},
+            )
+        )
+        self.assertIn("50.0%", section)
+        markdown = compare_markdown(
+            {
+                "comparable": True,
+                "pairs": "2",
+                "wins": "1",
+                "losses": "1",
+                "ties": "0",
+                "mcnemar_p": 1.0,
+                "mean_delta": 0.0,
+                "ci_low": -0.5,
+                "ci_high": 0.5,
+            }
+        )
+        self.assertIn("| pairs | 0 |", markdown)
+
+    def test_collect_failures_passed_is_authoritative(self):
+        self.assertFalse(
+            is_failure({"status": "error", "quality": {"passed": True}})
+        )
+        self.assertFalse(is_failure({"status": "skipped"}))
+        self.assertTrue(is_failure({"status": "error", "quality": {"passed": False}}))
+
+    def test_distill_teacher_rejects_non_object_and_short_post_truncation(self):
+        with tempfile.TemporaryDirectory() as root:
+            path = Path(root) / "in.jsonl"
+            path.write_text('["not", "object"]\n', encoding="utf-8")
+            with self.assertRaises(ValueError):
+                load_prompts(path)
+        rows = distill_generate(
+            ["p"],
+            system_prompt="sys",
+            model="m",
+            base_url="http://x",
+            timeout=1,
+            min_chars=11,
+            max_chars=10,
+            seed=1,
+            options={},
+            chat_fn=lambda request: "abcdefghij klmnop",
+        )
+        self.assertEqual(rows, [])
+
+    def test_merge_lora_preflight_and_tokenizer_source(self):
+        self.assertEqual(
+            merge_main(["--adapter", "missing-adapter-dir", "--output", "merged"]),
+            1,
+        )
+        with tempfile.TemporaryDirectory() as root:
+            adapter = Path(root) / "adapter"
+            adapter.mkdir()
+            (adapter / "tokenizer_config.json").write_text("{}", encoding="utf-8")
+            self.assertEqual(tokenizer_source("base/model", str(adapter)), str(adapter))
+            empty = Path(root) / "empty"
+            empty.mkdir()
+            self.assertEqual(tokenizer_source("base/model", str(empty)), "base/model")
+
+if __name__ == "__main__":
+    unittest.main()

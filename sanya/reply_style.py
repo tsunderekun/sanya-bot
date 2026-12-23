@@ -11,6 +11,12 @@ class ReplyStyle:
     tone: int = DEFAULT_LEVEL
     lore: int = DEFAULT_LEVEL
 
+    def __post_init__(self):
+        if type(self.tone) is not int or self.tone not in range(len(TONE_LABELS)):
+            raise ValueError("Invalid tone level")
+        if type(self.lore) is not int or self.lore not in range(len(LORE_LABELS)):
+            raise ValueError("Invalid lore level")
+
 
 @dataclass(frozen=True)
 class ChatReplySettings:

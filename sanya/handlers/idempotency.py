@@ -45,12 +45,21 @@ class IdempotencyMiddleware(BaseMiddleware):
         except BaseException:
             await db.run(Repository.unmark_message_processed, chat_id, message_id)
             raise
-        requests = data.get("requests")
-        queued = False
-        if requests is not None:
-            is_queued = getattr(requests, "is_queued", None)
-            if callable(is_queued):
-                queued = bool(is_queued(chat_id, message_id))
-        if not queued:
-            await db.run(Repository.mark_message_completed, chat_id, message_id)
+        try:
+            requests = data.get("requests")
+            queued = False
+            if requests is not None:
+                is_queued = getattr(requests, "is_queued", None)
+                if callable(is_queued):
+                    queued = bool(is_queued(chat_id, message_id))
+            if not queued:
+                await db.run(
+                    Repository.mark_message_completed, chat_id, message_id
+                )
+        except Exception:
+            log.exception(
+                "Не удалось завершить отметку сообщения chat_id=%s message_id=%s",
+                chat_id,
+                message_id,
+            )
         return result

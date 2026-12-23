@@ -4,7 +4,7 @@ import random
 from collections.abc import Callable
 
 from aiogram import Bot, types
-from aiogram.exceptions import TelegramBadRequest, TelegramNotFound
+from aiogram.exceptions import TelegramAPIError, TelegramBadRequest, TelegramNotFound
 from aiogram.types import BufferedInputFile, ReplyParameters
 
 from .render import (
@@ -51,6 +51,8 @@ async def send_burst_messages(
     )
     if not active():
         return []
+    if not isinstance(text, str) or not text.strip():
+        return []
     if compact:
         sent = await bot.send_message(
             chat_id,
@@ -82,12 +84,18 @@ async def send_burst_messages(
     if is_detailed and needs_document(text):
         if not active():
             return []
-        sent = await bot.send_document(
-            chat_id,
-            BufferedInputFile(text.encode("utf-8"), filename="sanya-answer.md"),
-            reply_parameters=reply,
-        )
-        return [sent.message_id]
+        try:
+            sent = await bot.send_document(
+                chat_id,
+                BufferedInputFile(text.encode("utf-8"), filename="sanya-answer.md"),
+                reply_parameters=reply,
+            )
+            return [sent.message_id]
+        except TelegramAPIError as exc:
+            logger.warning(
+                "Не удалось отправить документ, режу на сообщения: %s",
+                type(exc).__name__,
+            )
     chunks = render_messages(text, detailed=is_detailed)
     sent_ids = []
     for index, chunk in enumerate(chunks):

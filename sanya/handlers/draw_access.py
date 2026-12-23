@@ -1,3 +1,4 @@
+import logging
 import os
 import re
 import secrets
@@ -68,12 +69,36 @@ async def authorize_group_draw(message: types.Message, db: Database) -> bool:
             parse_mode=None,
             reply_markup=_keyboard(("Разрешить", "allow"), ("Отказать", "deny"), token=token),
         )
-    except TelegramAPIError:
+    except Exception as exc:
+        logging.warning(
+            "Не удалось отправить запрос на генерацию владельцу: %s",
+            type(exc).__name__,
+        )
         await db.run(Repository.discard_draw_request, token)
         await message.reply("Не смог отправить запрос владельцу бота. Попробуй позже.")
     else:
         await message.reply("Запрос отправил. После одобрения отправь /нарисуй ещё раз.")
     return False
+
+
+def _draw_panel_page(message: types.Message) -> int:
+    markup = getattr(message, "reply_markup", None)
+    if markup is None:
+        return 0
+    for row in markup.inline_keyboard:
+        for control in row:
+            data = control.callback_data or ""
+            if not data.startswith("settings:draw:page:"):
+                continue
+            raw = data.removeprefix("settings:draw:page:")
+            if not (raw.isascii() and raw.isdecimal() and len(raw) <= 6):
+                continue
+            value = int(raw)
+            if (control.text or "").startswith("Далее"):
+                return max(0, value - 1)
+            if (control.text or "").startswith("←"):
+                return value + 1
+    return 0
 
 
 async def decide_group_draw(callback: types.CallbackQuery, db: Database):
@@ -104,7 +129,10 @@ async def decide_group_draw(callback: types.CallbackQuery, db: Database):
         from .reply_style import edit_panel, settings_view
 
         try:
-            await edit_panel(message, *await settings_view(db, owner, "draw"))
+            page = _draw_panel_page(message)
+            await edit_panel(
+                message, *await settings_view(db, owner, "draw", page=page)
+            )
         except TelegramAPIError:
             pass
         return

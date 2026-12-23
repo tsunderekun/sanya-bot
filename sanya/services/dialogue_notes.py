@@ -546,6 +546,11 @@ def _collect(
 ):
     if not include_notes:
         return [], False
+    try:
+        lore_level = int(lore_level)
+    except (TypeError, ValueError):
+        lore_level = 1
+    lore_level = min(3, max(0, lore_level))
     # A leading call addresses the bot; the same word after "кто такой" is a subject.
     text = _LEADING_CALL.sub("", text.lstrip(" ,:—–-\t"), count=1)
     if include_kents:

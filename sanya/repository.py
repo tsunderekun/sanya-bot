@@ -69,4 +69,5 @@ class Repository(
     """Управление постоянной памятью диалогов в SQLite с WAL-режимом и автосбросом при перегрузе."""
 
     def __init__(self, connection: sqlite3.Connection):
+        connection.row_factory = sqlite3.Row
         self.connection = connection

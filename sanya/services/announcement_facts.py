@@ -25,7 +25,7 @@ _TIME_RE = re.compile(r"(?<![\d:])([01]?\d|2[0-3]):([0-5]\d)(?![\d:])")
 
 _HALL_DIGIT_RE = re.compile(
     r"\bзал\w*\s*(?:№|номер|#)?\s*(\d{1,2})\b"
-    r"|\b(\d{1,2})\s*(?:-\s*(?:й|ый|ий|го|му|м))?\s+зал\w*",
+    r"|(?<![\d:])(\d{1,2})\s*(?:-\s*(?:й|ый|ий|го|му|м))?\s+зал\w*",
     re.IGNORECASE,
 )
 
@@ -359,7 +359,16 @@ def _title_present(answer: str, value: str) -> bool:
     stems = [stem for stem in stems if stem]
     if not stems:
         return True
-    pattern = r"\s+".join(rf"{re.escape(stem)}\w*" for stem in stems)
+    short_endings = "|".join(re.escape(ending) for ending in _STEM_ENDINGS)
+    parts = []
+    for stem in stems:
+        if len(stem) <= 3:
+            parts.append(
+                rf"\b{re.escape(stem)}(?:{short_endings}|[а-яёa-z]{{1,2}})?\b"
+            )
+        else:
+            parts.append(rf"\b{re.escape(stem)}\w*")
+    pattern = r"\s+".join(parts)
     return re.search(pattern, answer, re.IGNORECASE) is not None
 
 

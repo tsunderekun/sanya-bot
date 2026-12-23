@@ -27,7 +27,7 @@ class StickersMixin:
                     INSERT INTO sticker_packs (pack_name, title, is_default, added_by, created_at)
                     VALUES (?, ?, ?, ?, CURRENT_TIMESTAMP)
                     ON CONFLICT(pack_name) DO UPDATE SET
-                        title = excluded.title,
+                        title = CASE WHEN sticker_packs.title != '' THEN sticker_packs.title ELSE excluded.title END,
                         is_default = CASE WHEN sticker_packs.is_default = 1 THEN 1 ELSE excluded.is_default END;
                 """,
                     (pack_name, title, 1 if is_default else 0, added_by),
@@ -67,8 +67,8 @@ class StickersMixin:
                     (pack_name,),
                 )
                 row = cur.fetchone()
-                if row and row["is_default"] is not None:
-                    return bool(row["is_default"])
+                if row and row["is_default"]:
+                    return True
         except sqlite3.Error:
             logger.exception("Ошибка проверки базового стикерпака %s", pack_name)
             raise

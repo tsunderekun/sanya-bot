@@ -34,7 +34,7 @@ class TriggerPhraseTests(unittest.IsolatedAsyncioTestCase):
         self.db = await self.enterAsyncContext(Database(self.path))
 
     def test_matching_normalizes_case_and_spacing_but_respects_word_boundaries(self):
-        self.assertEqual(normalize_phrase("  Ну   Чё,   Саня? "), "ну чё, саня?")
+        self.assertEqual(normalize_phrase("  Ну   Чё,   Саня? "), "ну че, саня?")
         self.assertTrue(matches_trigger_phrase("Эй, НУ   ЧЁ, САНЯ?!", "ну чё, саня?"))
         self.assertFalse(matches_trigger_phrase("предну чё, саня?", "ну чё, саня?"))
         self.assertFalse(matches_trigger_phrase("ну чё, саня?extra", "ну чё, саня?"))

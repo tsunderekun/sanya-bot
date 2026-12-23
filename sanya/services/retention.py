@@ -6,6 +6,8 @@
 
 from __future__ import annotations
 
+import logging
+
 from ..config import HISTORY_KEEP_LAST, HISTORY_RETENTION_DAYS
 
 
@@ -115,10 +117,13 @@ def prune_all_chats(
     """Применить retention ко всем чатам и вернуть суммарное число удалённых."""
     total = 0
     for chat_id in list_chat_ids(repo):
-        total += prune_chat_history(
-            repo,
-            chat_id,
-            keep_last=keep_last,
-            retention_days=retention_days,
-        )
+        try:
+            total += prune_chat_history(
+                repo,
+                chat_id,
+                keep_last=keep_last,
+                retention_days=retention_days,
+            )
+        except Exception:
+            logging.exception("Не удалось почистить историю чата %s", chat_id)
     return total

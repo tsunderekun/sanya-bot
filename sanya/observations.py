@@ -3,6 +3,8 @@ import re
 from aiogram.enums import MessageEntityType
 from aiogram.types import Message
 
+from .intent import strip_leading_bot_call
+
 SELF_FACT_PREFIX = "self_report:"
 
 
@@ -129,9 +131,17 @@ def _plain_subject(raw: str) -> str:
     return subject.casefold()
 
 
+_LEADING_ADDRESS = re.compile(
+    r"^\s*(?:сан[яьи]|саню|саней|сан[её]к|саньк[ауе]|саньком|"
+    r"пони[её]б(?:а|у|ом|е)?|ponyeb|сперм[аыеуой])\b[\s,:—–-]+",
+    re.I,
+)
+
+
 def extract_self_facts(text: str) -> tuple[tuple[str, str], ...]:
     """Recognize complete, explicit self-reports without storing whole messages."""
-    text = text.strip()
+    text = strip_leading_bot_call(text.strip())
+    text = _LEADING_ADDRESS.sub("", text).strip()
     if not text or len(text) > 180 or any(c in text for c in "\r\n?？"):
         return ()
     text = text.removesuffix(".").removesuffix("!").strip()

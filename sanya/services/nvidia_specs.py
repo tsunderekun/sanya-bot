@@ -1,4 +1,5 @@
 import asyncio
+import logging
 import re
 from html import unescape
 
@@ -12,7 +13,10 @@ _CELL = re.compile(r"<t[dh]\b[^>]*>(.*?)</t[dh]>", re.S | re.I)
 
 
 def _model(text: str) -> str:
-    return " ".join(text.upper().replace("RTX3070", "RTX 3070").split())
+    upper = text.upper()
+    upper = re.sub(r"\bRTX\s*3070\s*TI\b", "RTX 3070 TI", upper)
+    upper = upper.replace("RTX3070", "RTX 3070")
+    return " ".join(upper.split())
 
 
 def requested_model(query: str) -> str | None:
@@ -69,18 +73,23 @@ def parse_specs(page: str, model: str) -> str:
 async def fetch_specs(model: str) -> str:
     try:
         async def read() -> str:
-            async with httpx.AsyncClient(timeout=3, follow_redirects=False, trust_env=False) as client:
+            async with httpx.AsyncClient(timeout=3, follow_redirects=True, trust_env=False) as client:
                 async with client.stream("GET", RTX_3070_PAGE) as response:
                     response.raise_for_status()
                     if "text/html" not in response.headers.get("content-type", ""):
+                        logging.info("NVIDIA specs: неожиданный content-type")
                         return ""
                     data = bytearray()
                     async for chunk in response.aiter_bytes():
                         if len(data) + len(chunk) > 2_000_000:
                             return ""
                         data.extend(chunk)
-                    return parse_specs(data.decode("utf-8", errors="replace"), model)
+                    specs = parse_specs(data.decode("utf-8", errors="replace"), model)
+                    if not specs:
+                        logging.info("NVIDIA specs: таблица не распознана")
+                    return specs
 
         return await asyncio.wait_for(read(), timeout=4)
-    except (httpx.HTTPError, asyncio.TimeoutError):
+    except (httpx.HTTPError, asyncio.TimeoutError) as exc:
+        logging.info("NVIDIA specs недоступны: %s", type(exc).__name__)
         return ""

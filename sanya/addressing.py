@@ -12,6 +12,7 @@
 from __future__ import annotations
 
 import inspect
+import logging
 from dataclasses import dataclass, replace
 
 from aiogram import types
@@ -39,6 +40,8 @@ class MessageAddressing:
     is_called_by_name: bool
     is_custom_trigger: bool = False
     bot_user: types.User | None = None
+    has_other_media: bool = False
+    has_reply_other_media: bool = False
 
     @property
     def bot_username(self) -> str | None:
@@ -51,6 +54,8 @@ class MessageAddressing:
             or self.has_reply_photo
             or self.has_sticker
             or self.has_reply_sticker
+            or self.has_other_media
+            or self.has_reply_other_media
         )
 
     @property
@@ -92,12 +97,19 @@ async def fetch_bot_user(bot, bot_user: types.User | None = None) -> types.User 
     if bot is None:
         return None
     cached = getattr(bot, "me", None)
-    if inspect.iscoroutinefunction(cached):
-        return await cached()
-    get_me = getattr(bot, "get_me", None)
-    if get_me is None:
-        return None
-    return await get_me()
+    for getter in (cached, getattr(bot, "get_me", None)):
+        if not callable(getter):
+            continue
+        try:
+            result = getter()
+            if inspect.isawaitable(result):
+                result = await result
+        except Exception as exc:
+            logging.warning("Не удалось получить личность бота: %s", type(exc).__name__)
+            return None
+        if result is not None:
+            return result
+    return None
 
 
 async def resolve_addressing(
@@ -109,12 +121,25 @@ async def resolve_addressing(
     """Собрать признаки обращения. ``None`` — сообщение пустое, отвечать не на что."""
     reply = message.reply_to_message
     text = message.text or message.caption or ""
-    has_photo = bool(message.photo)
+    has_photo = bool(getattr(message, "photo", None))
     has_reply_photo = bool(reply and getattr(reply, "photo", None))
-    has_sticker = bool(message.sticker)
+    has_sticker = bool(getattr(message, "sticker", None))
+    has_reply_sticker = bool(reply and getattr(reply, "sticker", None))
+    media_attrs = ("voice", "video", "animation", "document", "audio", "video_note")
+    has_other_media = any(bool(getattr(message, attr, None)) for attr in media_attrs)
+    has_reply_other_media = bool(
+        reply and any(bool(getattr(reply, attr, None)) for attr in media_attrs)
+    )
     raw_text = sticker_text(message) if has_sticker else text
-    # Стикер и картинки — содержимое даже без текста.
-    if not raw_text.strip() and not (has_photo or has_reply_photo or has_sticker):
+    # Стикер, картинки и другие медиа — содержимое даже без текста.
+    if not raw_text.strip() and not (
+        has_photo
+        or has_reply_photo
+        or has_sticker
+        or has_reply_sticker
+        or has_other_media
+        or has_reply_other_media
+    ):
         return None
     bot_user = await fetch_bot_user(bot, bot_user)
     reply_author = getattr(reply, "from_user", None) if reply else None
@@ -124,7 +149,7 @@ async def resolve_addressing(
         has_photo=has_photo,
         has_reply_photo=has_reply_photo,
         has_sticker=has_sticker,
-        has_reply_sticker=bool(reply and getattr(reply, "sticker", None)),
+        has_reply_sticker=has_reply_sticker,
         is_private=message.chat.type == ChatType.PRIVATE,
         is_group=message.chat.type in GROUP_CHAT_TYPES,
         is_reply_to_bot=bool(
@@ -135,4 +160,6 @@ async def resolve_addressing(
         is_mentioned=is_bot_mention(text, getattr(bot_user, "username", None)),
         is_called_by_name=is_bot_name_call(text),
         bot_user=bot_user,
+        has_other_media=has_other_media,
+        has_reply_other_media=has_reply_other_media,
     )

@@ -67,10 +67,13 @@ class MembersMixin:
             )
 
     def replace_chat_members(self, chat_id: int, members: list[tuple]) -> None:
+        deduped = {}
+        for user_id, first_name, last_name, username, is_bot in members:
+            deduped[user_id] = (first_name, last_name, username, is_bot)
         rows = [
             (chat_id, user_id, first_name or "", last_name or "", username or "",
              1 if is_bot else 0)
-            for user_id, first_name, last_name, username, is_bot in members
+            for user_id, (first_name, last_name, username, is_bot) in deduped.items()
         ]
         with self.connection as conn:
             conn.execute("DELETE FROM chat_members WHERE chat_id = ?", (chat_id,))

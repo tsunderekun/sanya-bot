@@ -52,10 +52,13 @@ class MediaMixin:
 
     def update_channel_meme_file_id(self, meme_id, file_id, file_unique_id):
         with self.connection as conn:
-            conn.execute(
+            changed = conn.execute(
                 "UPDATE channel_memes SET file_id = ?, file_unique_id = ? WHERE id = ?",
                 (file_id, file_unique_id, meme_id),
-            )
+            ).rowcount
+            if not changed:
+                logger.warning("Мем id=%s не найден при обновлении file_id", meme_id)
+            return changed
 
     def count_channel_memes(self, channel_id=None):
         if channel_id is not None:
@@ -109,7 +112,7 @@ class MediaMixin:
                 (chat_id, query_key, url_key, digest),
             )
             conn.execute(
-                "DELETE FROM pic_history WHERE chat_id = ? AND id <= ("
-                "SELECT id FROM pic_history WHERE chat_id = ? ORDER BY id DESC LIMIT 1 OFFSET 200)",
-                (chat_id, chat_id),
+                "DELETE FROM pic_history WHERE chat_id = ? AND query_key = ? AND id <= ("
+                "SELECT id FROM pic_history WHERE chat_id = ? AND query_key = ? ORDER BY id DESC LIMIT 1 OFFSET 200)",
+                (chat_id, query_key, chat_id, query_key),
             )

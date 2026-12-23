@@ -26,5 +26,5 @@ async def recognize_image_text(image: bytes) -> str:
     try:
         return await asyncio.to_thread(_recognize, image)
     except (OSError, subprocess.SubprocessError) as error:
-        logger.debug("OCR недоступен: %s", type(error).__name__)
+        logger.warning("OCR недоступен: %s", type(error).__name__)
         return ""

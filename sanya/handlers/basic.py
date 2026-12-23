@@ -2,6 +2,7 @@ import logging
 
 from aiogram import F, Router, types
 from aiogram.enums import ChatType
+from aiogram.exceptions import TelegramAPIError
 from aiogram.filters import Command
 
 from ..config import PIPER_MODEL_PATH
@@ -88,7 +89,12 @@ async def confirm_release(query: types.CallbackQuery):
         await query.answer()
         return
     await query.answer("Vizhu, podtverzhdenie prinyato")
-    await msg.edit_reply_markup(reply_markup=None)
+    try:
+        await msg.edit_reply_markup(reply_markup=None)
+    except TelegramAPIError as exc:
+        log.warning(
+            "Не удалось снять кнопку подтверждения: %s", type(exc).__name__
+        )
     log.info("Reply mode release acknowledged")
 
 

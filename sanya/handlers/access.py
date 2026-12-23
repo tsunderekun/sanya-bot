@@ -52,7 +52,12 @@ async def resolve_target_user(
                 remaining,
                 f"Тег @{uname} записан у нескольких профилей. Укажи ID или ответь реплаем без тега.",
             )
-        except Exception:
+        except Exception as exc:
+            logging.warning(
+                "Не удалось проверить тег @%s в базе: %s",
+                uname,
+                type(exc).__name__,
+            )
             return (
                 None,
                 uname,

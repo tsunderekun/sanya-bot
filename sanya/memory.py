@@ -1,6 +1,7 @@
 """Скользящее окно и бюджет рендера Ollama, без удаления записей из базы."""
 
 import json
+import logging
 from collections.abc import Awaitable, Callable, Iterable
 
 from .config import MAX_CONTEXT_CHARS
@@ -105,7 +106,13 @@ async def compact_dialogue(
     older = newest_suffix(history[: len(history) - len(compact_fresh)], 4500)
     if not older:
         return fresh
-    text = await summarize(older)
+    try:
+        text = await summarize(older)
+    except Exception as exc:
+        logging.warning(
+            "Не удалось сжать историю диалога: %s", type(exc).__name__
+        )
+        return fresh
     if not text:
         return fresh
     summary = {
