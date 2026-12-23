@@ -223,6 +223,37 @@ class RequestQueueTests(unittest.IsolatedAsyncioTestCase):
         self.assertIn(("mark_message_completed", (-100, 5)), calls)
         self.assertIn(("unmark_message_processed", (-100, 6)), calls)
 
+    async def test_cancelled_request_unmarks_processed_message(self):
+        calls = []
+        started = asyncio.Event()
+
+        class FakeDB:
+            async def run(self, fn, *args):
+                calls.append((fn.__name__, args))
+                return None
+
+        message = SimpleNamespace(
+            from_user=SimpleNamespace(id=1),
+            chat=SimpleNamespace(id=-100),
+            message_id=7,
+            text="cancel me",
+        )
+
+        async def process(*, message, **kwargs):
+            started.set()
+            await asyncio.sleep(10)
+
+        queue = RequestQueue(db=FakeDB())
+        await queue.enqueue(message)
+        worker = asyncio.create_task(queue.work(process))
+        try:
+            await asyncio.wait_for(started.wait(), 2)
+            worker.cancel()
+            await asyncio.gather(worker, return_exceptions=True)
+        finally:
+            await queue.close()
+        self.assertIn(("unmark_message_processed", (-100, 7)), calls)
+
     async def test_search_prefetch_overlaps_chat_but_keeps_reply_order_and_cooldown(self):
         started = asyncio.Event()
         release = asyncio.Event()

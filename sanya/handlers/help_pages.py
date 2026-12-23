@@ -1,4 +1,5 @@
 from aiogram import Router, types
+from aiogram.exceptions import TelegramBadRequest
 from aiogram.filters import Command
 
 from .reply_style import button
@@ -90,7 +91,11 @@ async def help_page(query: types.CallbackQuery):
         return
     text, _ = PAGES[key]
     await query.answer()
-    await message.edit_text(text, reply_markup=keyboard(key), parse_mode="HTML")
+    try:
+        await message.edit_text(text, reply_markup=keyboard(key), parse_mode="HTML")
+    except TelegramBadRequest as error:
+        if "message is not modified" not in str(error).lower():
+            raise
 
 
 def make_router():

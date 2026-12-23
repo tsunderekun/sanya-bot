@@ -91,6 +91,10 @@ class ParseTests(unittest.TestCase):
             ["sanya-llmfan46-heretic_q4", "lfm3_1.7b"],
         )
         self.assertEqual(model_slugs(["a:b", "a_b"]), ["a_b", "a_b_2"])
+        self.assertEqual(
+            model_slugs(["a:b", "a_b_2", "a_b"]),
+            ["a_b", "a_b_2", "a_b_3"],
+        )
 
 
 class PathTests(unittest.TestCase):

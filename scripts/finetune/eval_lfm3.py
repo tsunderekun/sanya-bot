@@ -145,7 +145,7 @@ def default_system_prompt() -> tuple[str, str]:
     """
     try:
         from sanya.prompts import SYSTEM_PROMPT
-    except Exception:  # pragma: no cover - зависит от окружения
+    except ImportError:  # pragma: no cover - зависит от окружения
         return "", "none"
     return SYSTEM_PROMPT, "sanya.prompts.SYSTEM_PROMPT"
 
@@ -390,13 +390,16 @@ def slugify_model(model: str) -> str:
 
 
 def _unique_names(values: Sequence[str]) -> list[str]:
-    used: dict[str, int] = {}
+    used: set[str] = set()
     names: list[str] = []
     for value in values:
         base = value
-        count = used.get(base, 0)
-        name = base if count == 0 else f"{base}_{count + 1}"
-        used[base] = count + 1
+        name = base
+        suffix = 2
+        while name in used:
+            name = f"{base}_{suffix}"
+            suffix += 1
+        used.add(name)
         names.append(name)
     return names
 

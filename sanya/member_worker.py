@@ -46,10 +46,15 @@ def _proxy() -> dict | None:
     if not parsed.hostname:
         log.warning("TELEGRAM_PROXY: host is missing")
         return None
+    try:
+        port = parsed.port
+    except ValueError:
+        log.warning("TELEGRAM_PROXY: invalid port")
+        return None
     return {
         "proxy_type": proxy_type,
         "addr": parsed.hostname,
-        "port": parsed.port or (1080 if proxy_type == "socks5" else 8080),
+        "port": port or (1080 if proxy_type == "socks5" else 8080),
         "username": unquote(parsed.username) if parsed.username else None,
         "password": unquote(parsed.password) if parsed.password else None,
         "rdns": scheme == "socks5h",
@@ -93,6 +98,12 @@ async def sync_chat(client, db: Database, chat_id: int) -> int | None:
         async for user in client.iter_participants(chat_id, aggressive=True):
             users.append(user)
         rows = _member_rows(users)
+        if not rows:
+            await db.run(
+                Repository.mark_member_sync_failed, chat_id, "участники не получены"
+            )
+            log.warning("member sync for chat %s returned no members; cache kept", chat_id)
+            return None
         await db.run(Repository.replace_chat_members, chat_id, rows)
         await db.run(Repository.mark_member_sync_finished, chat_id)
         log.info("synced chat %s: %s members", chat_id, len(rows))
@@ -147,19 +158,30 @@ async def run_worker() -> int:
     try:
         async with Database(DB_PATH) as db:
             while True:
-                chats = await db.run(
-                    Repository.list_member_sync_chats,
-                    MEMBER_SYNC_INTERVAL,
-                    MEMBER_SYNC_RETRY,
-                    MEMBER_SYNC_BATCH,
-                )
-                if not chats:
+                try:
+                    chats = await db.run(
+                        Repository.list_member_sync_chats,
+                        MEMBER_SYNC_INTERVAL,
+                        MEMBER_SYNC_RETRY,
+                        MEMBER_SYNC_BATCH,
+                    )
+                    if not chats:
+                        await asyncio.sleep(MEMBER_WORKER_POLL)
+                        continue
+                    for chat_id, title in chats:
+                        log.info(
+                            "syncing chat %s (%s)", chat_id, title or "без названия"
+                        )
+                        try:
+                            await sync_chat(client, db, chat_id)
+                        except Exception:
+                            log.exception("member sync failed for chat %s", chat_id)
+                    await asyncio.sleep(1)
+                except asyncio.CancelledError:
+                    raise
+                except Exception:
+                    log.exception("member worker loop failed")
                     await asyncio.sleep(MEMBER_WORKER_POLL)
-                    continue
-                for chat_id, title in chats:
-                    log.info("syncing chat %s (%s)", chat_id, title or "без названия")
-                    await sync_chat(client, db, chat_id)
-                await asyncio.sleep(1)
     finally:
         await client.disconnect()
 

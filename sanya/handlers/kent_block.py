@@ -13,11 +13,13 @@ class KentBlockMiddleware(BaseMiddleware):
     async def __call__(self, handler, event, data):
         message = event.message if isinstance(event, types.CallbackQuery) else event
         user = event.from_user
+        db = data.get("db")
         if (
-            message is not None
+            db is not None
+            and message is not None
             and message.chat.type in GROUPS
             and user is not None
-            and await data["db"].run(
+            and await db.run(
                 Repository.is_kent_blocked, message.chat.id, user.id
             )
         ):

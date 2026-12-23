@@ -165,9 +165,13 @@ def parse_date(raw: Mapping[str, Any]) -> datetime:
     value = raw.get("date")
     if isinstance(value, str) and value:
         try:
-            return datetime.fromisoformat(value)
+            parsed = datetime.fromisoformat(value)
         except ValueError:
             pass
+        else:
+            if parsed.tzinfo is not None:
+                parsed = parsed.astimezone(timezone.utc).replace(tzinfo=None)
+            return parsed
     unixtime = raw.get("date_unixtime")
     if unixtime not in (None, ""):
         try:
@@ -372,9 +376,10 @@ def _process_source(
         if quoted is None or not quoted.text:
             return item
         snippet = quoted.text.replace("\n", " ")[:120]
+        quoted_name = quoted.sender_name[:MAX_SENDER_NAME]
         return replace(
             item,
-            text=f'(в ответ на {quoted.sender_name}: "{snippet}") {item.text}',
+            text=f'(в ответ на {quoted_name}: "{snippet}") {item.text}',
         )
 
     for message in merged_messages:
@@ -397,7 +402,6 @@ def _process_source(
             targets_duplicate += 1
             history.append(message)
             continue
-        seen.add(key)
 
         context_messages = history[-context:]
         if replied is not None:
@@ -414,6 +418,7 @@ def _process_source(
             history.append(message)
             continue
 
+        seen.add(key)
         examples.append(
             Example(
                 date=message.date,
@@ -704,6 +709,16 @@ def write_dataset(result: ExportResult, out_dir: Path) -> None:
     )
 
 
+def _non_negative_int(value: str) -> int:
+    try:
+        number = int(value)
+    except ValueError as exc:
+        raise argparse.ArgumentTypeError(f"not an integer: {value!r}") from exc
+    if number < 0:
+        raise argparse.ArgumentTypeError("must be non-negative")
+    return number
+
+
 def _positive_int(value: str) -> int:
     try:
         number = int(value)
@@ -757,7 +772,7 @@ def build_parser() -> argparse.ArgumentParser:
     )
     parser.add_argument(
         "--merge-gap",
-        type=int,
+        type=_non_negative_int,
         default=DEFAULT_MERGE_GAP,
         help=(
             "merge consecutive self messages sent within N seconds into one "

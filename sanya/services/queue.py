@@ -775,7 +775,7 @@ class RequestQueue:
                                 item.message.chat.id,
                                 item.message.message_id,
                             )
-                        elif outcome in ("error", "stale"):
+                        elif outcome in ("error", "stale", "cancelled"):
                             await self._db.run(
                                 Repository.unmark_message_processed,
                                 item.message.chat.id,

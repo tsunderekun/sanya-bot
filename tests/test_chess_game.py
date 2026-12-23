@@ -134,6 +134,65 @@ class ChessGameTests(unittest.IsolatedAsyncioTestCase):
         await self.db.run(Repository.clear_user_data, 42)
         self.assertIsNone(await self.db.run(Repository.get_chess_game, -100))
 
+    async def test_foreign_user_cannot_reset_game(self):
+        await self.db.run(
+            Repository.save_chess_game,
+            -100,
+            42,
+            "white",
+            chess.STARTING_FEN,
+            "",
+        )
+        reply = await handle_chess_message(
+            self.db, -100, 99, "новая партия"
+        )
+        self.assertIn("не с тобой", reply)
+        game = await self.db.run(Repository.get_chess_game, -100)
+        self.assertIsNotNone(game)
+
+    async def test_broken_fen_is_reported_and_cleared(self):
+        await self.db.run(
+            Repository.save_chess_game,
+            -100,
+            42,
+            "white",
+            "not-a-fen",
+            "",
+        )
+        reply = await handle_chess_message(
+            self.db, -100, 42, "тогда я похожу e5"
+        )
+        self.assertIn("побилась", reply)
+        self.assertIsNone(await self.db.run(Repository.get_chess_game, -100))
+
+    async def test_ambiguous_opponent_moves_are_not_guessed(self):
+        await self.db.run(
+            Repository.save_chess_game,
+            -100,
+            42,
+            "black",
+            chess.STARTING_FEN,
+            "",
+        )
+        reply = await handle_chess_message(
+            self.db, -100, 42, "может Nf3 или Nc3"
+        )
+        self.assertIn("Один ход", reply)
+        game = await self.db.run(Repository.get_chess_game, -100)
+        self.assertEqual(game["moves"], "")
+
+    async def test_engine_timeout_falls_back_to_legal_move(self):
+        with patch(
+            "sanya.services.chess_game._engine_move_sync",
+            side_effect=TimeoutError,
+        ):
+            reply = await handle_chess_message(
+                self.db, -100, 42, "ходи за белых"
+            )
+        self.assertIsNotNone(reply)
+        game = await self.db.run(Repository.get_chess_game, -100)
+        self.assertNotEqual(game["moves"], "")
+
     async def test_process_chat_message_intercepts_chess_before_llm(self):
         message = SimpleNamespace(
             chat=SimpleNamespace(id=100, type="private"),

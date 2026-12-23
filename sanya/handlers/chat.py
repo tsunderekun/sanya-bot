@@ -133,11 +133,8 @@ async def handle_message(
                 # 35% шанс ворваться в разговор
                 if random.random() < 0.35:
                     is_proactive = True
-                    requests.last_proactive[chat_id] = now
-                    requests.proactive_history[chat_id].append(now)
-                    logging.info(
-                        f"[{chat_id}] Сработало проактивное вклинивание Сани в разговор ({len(recent_proactives) + 1}/{MAX_PROACTIVE_PER_HOUR} за час)"
-                    )
+                    proactive_at = now
+                    proactive_count = len(recent_proactives) + 1
 
     if not should_respond and not is_proactive:
         # Фоновая реплика доступна в истории автора или по ссылке из ветки.
@@ -184,6 +181,16 @@ async def handle_message(
         is_proactive=is_proactive,
         **({"custom_trigger": True} if is_custom_trigger else {}),
     )
+    if is_proactive and result is EnqueueResult.ACCEPTED:
+        chat_id = message.chat.id
+        requests.last_proactive[chat_id] = proactive_at
+        requests.proactive_history.setdefault(chat_id, []).append(proactive_at)
+        logging.info(
+            "[%s] Сработало проактивное вклинивание Сани в разговор (%s/%s за час)",
+            chat_id,
+            proactive_count,
+            MAX_PROACTIVE_PER_HOUR,
+        )
     if not is_proactive and (error := result.rejection_message()):
         await message.reply(error)
     if reaction and result is EnqueueResult.ACCEPTED:

@@ -157,6 +157,34 @@ def test_instructions_are_kept_and_subsampled() -> None:
     assert len(kept) == 2
 
 
+def test_instruction_ratio_one_does_not_divide_by_zero() -> None:
+    records = [sanya("Проверь драйвер, у меня так же было, потом картридж сдох")]
+    records += [instruction() for _ in range(2)]
+    _, stats = filter_records(records, FilterOptions(instruction_ratio=1.0))
+    assert stats.kept_instructions == 2
+
+
+def test_rejects_empty_and_invalid_messages() -> None:
+    with pytest.raises(ValueError, match="non-empty list"):
+        filter_records([{"messages": []}], FilterOptions())
+    with pytest.raises(ValueError, match="role/content"):
+        filter_records([{"messages": [1, 2]}], FilterOptions())
+    with pytest.raises(SystemExit):
+        build_parser().parse_args(
+            ["--input", "a", "--output", "b", "--instruction-ratio", "1.5"]
+        )
+
+
+def test_dedup_keeps_same_answer_with_different_context() -> None:
+    records = [
+        sanya("Один и тот же длинный ответ, всё по делу", question="[Витя]: вопрос раз"),
+        sanya("Один и тот же длинный ответ, всё по делу", question="[Витя]: вопрос два"),
+    ]
+    kept, stats = filter_records(records, FilterOptions())
+    assert stats.kept_sanya == 2
+    assert len(kept) == 2
+
+
 def test_instruction_ratio_zero_keeps_all() -> None:
     records = [sanya("Проверь драйвер, у меня так же было, потом картридж сдох")]
     records += [instruction() for _ in range(3)]

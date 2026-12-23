@@ -367,6 +367,8 @@ def _build_directives(ctx: _DirectiveContext) -> tuple[str, bool, bool]:
         system_prompt = _GPU_REVIEW_PROMPT
         if re.fullmatch(r"(?:(?:nvidia|geforce)\s+)*rtx\s*3070", force_gpu_query, re.I):
             system_prompt += " У настольной RTX 3070 — 8 ГБ GDDR6."
+        if directives:
+            system_prompt += "\n\n" + "\n\n".join(directives)
         if safe:
             system_prompt += " " + SAFE_VOICE
     elif force_search_query:
@@ -378,6 +380,8 @@ def _build_directives(ctx: _DirectiveContext) -> tuple[str, bool, bool]:
             "Если пользователь просит конкретный сайт, не приписывай ему данные других сайтов. "
             "При необходимости указывай номер источника, но не пиши URL: ссылки будут добавлены отдельно."
         )
+        if directives:
+            system_prompt += "\n\n" + "\n\n".join(directives)
         if safe:
             system_prompt += " " + SAFE_VOICE
     else:

@@ -47,6 +47,31 @@ def build(raw, **kwargs):
     return build_examples(raw, **kwargs)
 
 
+class DateAndDedupRegressionTests(unittest.TestCase):
+    def test_aware_date_is_normalized_to_naive_utc(self):
+        from scripts.finetune.export_telegram_sft import parse_date
+
+        parsed = parse_date({"date": "2026-01-01T03:00:00+03:00"})
+        self.assertIsNone(parsed.tzinfo)
+        self.assertEqual(parsed.hour, 0)
+
+    def test_negative_merge_gap_is_rejected(self):
+        from scripts.finetune.export_telegram_sft import build_parser
+
+        with self.assertRaises(SystemExit):
+            build_parser().parse_args(["--merge-gap", "-1"])
+
+    def test_no_context_does_not_poison_dedupe(self):
+        raw = [
+            self_msg(1, "2025-01-01T10:00:00", "Длинный ответ номер один для проверки"),
+            msg(2, "2025-01-01T10:01:00", "вопрос от друга"),
+            self_msg(3, "2025-01-01T10:02:00", "Длинный ответ номер один для проверки"),
+        ]
+        result = build(raw, context=1)
+        self.assertEqual(len(result.examples), 1)
+        self.assertEqual(result.stats["targets"]["no_context"], 1)
+
+
 class TextExtractionTests(unittest.TestCase):
     def test_flatten_plain_string(self):
         self.assertEqual(flatten_text("привет"), "привет")

@@ -16,7 +16,7 @@ async def cmd_hardware(message: types.Message, db: Database):
         if not message.from_user:
             return
         rows = await db.run(
-            Repository.get_self_facts, message.chat.id, message.from_user.id, 8
+            Repository.get_self_facts, message.chat.id, message.from_user.id, 100
         )
         facts = [
             row["fact_text"]

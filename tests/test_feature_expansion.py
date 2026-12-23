@@ -149,7 +149,7 @@ class FeatureTests(unittest.IsolatedAsyncioTestCase):
             )
         )
         await cmd_hardware(message, db)
-        db.run.assert_awaited_once_with(Repository.get_self_facts, -100, 7, 8)
+        db.run.assert_awaited_once_with(Repository.get_self_facts, -100, 7, 100)
         self.assertIn("RTX 3070", message.reply.await_args.args[0])
         message.text = "/железо витек"
         await cmd_hardware(message, db)

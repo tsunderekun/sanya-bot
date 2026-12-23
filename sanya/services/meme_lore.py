@@ -42,6 +42,6 @@ def meme_lore_reply(text: str) -> str:
     stories = [
         story
         for pattern, story in _MEMES
-        if re.search(rf"\b{pattern}\b", text, re.IGNORECASE)
+        if re.search(rf"\b(?:{pattern})\b", text, re.IGNORECASE)
     ]
     return "\n\n".join(stories)

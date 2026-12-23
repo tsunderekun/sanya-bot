@@ -71,7 +71,9 @@ async def cmd_draw(message: types.Message, image_generation: ImageGeneration | N
     elif in_group and not await authorize_group_draw(message, db):
         return
     elif not image_generation.start(message, prompt):
-        await message.reply("Уже рисую другую картинку. Попробуй чуть позже.")
+        await message.reply(
+            "Уже рисую другую картинку или генератор выключен. Попробуй чуть позже."
+        )
 
 
 async def cmd_booru(message: types.Message, requests: RequestQueue, db=None):

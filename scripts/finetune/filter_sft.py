@@ -112,6 +112,15 @@ def record_to_messages(record: dict[str, object]) -> dict[str, object]:
     """
     messages = record.get("messages")
     if isinstance(messages, list):
+        if not messages or not all(
+            isinstance(message, dict)
+            and isinstance(message.get("role"), str)
+            and isinstance(message.get("content"), str)
+            for message in messages
+        ):
+            raise ValueError(
+                "messages must be a non-empty list of role/content objects"
+            )
         return record
     prompt = record.get("prompt")
     completion = record.get("completion")
@@ -220,9 +229,9 @@ def filter_records(
         if reason == "blacklisted":
             stats.dropped_blacklisted += 1
             continue
-        key = (
-            normalize(last_content(messages, "user")),
-            normalize(last_content(messages, "assistant")),
+        key = tuple(
+            normalize(str(message.get("content") or ""))
+            for message in messages
         )
         if key in seen:
             stats.dropped_duplicate += 1
@@ -235,7 +244,7 @@ def filter_records(
     stats.kept_sanya = len(sanya_kept)
 
     ratio = options.instruction_ratio
-    if ratio > 0 and sanya_kept and instructions:
+    if 0 < ratio < 1 and sanya_kept and instructions:
         limit = max(1, round(len(sanya_kept) * ratio / (1 - ratio)))
         if len(instructions) > limit:
             rng = random.Random(options.seed)
@@ -247,6 +256,16 @@ def filter_records(
     rng.shuffle(result)
     stats.output_rows = len(result)
     return result, stats
+
+
+def _instruction_ratio(value: str) -> float:
+    try:
+        ratio = float(value)
+    except ValueError as exc:
+        raise argparse.ArgumentTypeError(f"bad ratio: {value!r}") from exc
+    if not 0 <= ratio <= 1:
+        raise argparse.ArgumentTypeError("ratio must be between 0 and 1")
+    return ratio
 
 
 def build_parser() -> argparse.ArgumentParser:
@@ -274,9 +293,9 @@ def build_parser() -> argparse.ArgumentParser:
     )
     parser.add_argument(
         "--instruction-ratio",
-        type=float,
+        type=_instruction_ratio,
         default=0.2,
-        help="доля инструкций в результате; 0 — не менять их количество",
+        help="доля инструкций в результате (0..1); 0 или 1 — не менять их количество",
     )
     parser.add_argument("--seed", type=int, default=42)
     parser.add_argument("--stats-json", type=Path, default=None)
@@ -354,18 +373,21 @@ def main(argv: list[str] | None = None) -> int:
     if args.dry_run:
         return 0
 
-    args.output.parent.mkdir(parents=True, exist_ok=True)
-    with args.output.open("w", encoding="utf-8") as handle:
-        for record in filtered:
-            handle.write(json.dumps(record, ensure_ascii=False) + "\n")
-    print(f"written: {args.output}")
-
-    if args.stats_json:
-        args.stats_json.parent.mkdir(parents=True, exist_ok=True)
-        args.stats_json.write_text(
-            json.dumps(stats.as_dict(), ensure_ascii=False, indent=2) + "\n",
-            encoding="utf-8",
-        )
+    try:
+        args.output.parent.mkdir(parents=True, exist_ok=True)
+        with args.output.open("w", encoding="utf-8") as handle:
+            for record in filtered:
+                handle.write(json.dumps(record, ensure_ascii=False) + "\n")
+        print(f"written: {args.output}")
+        if args.stats_json:
+            args.stats_json.parent.mkdir(parents=True, exist_ok=True)
+            args.stats_json.write_text(
+                json.dumps(stats.as_dict(), ensure_ascii=False, indent=2) + "\n",
+                encoding="utf-8",
+            )
+    except OSError as exc:
+        print(f"error: cannot write output: {exc}", file=sys.stderr)
+        return 1
     return 0
 
 

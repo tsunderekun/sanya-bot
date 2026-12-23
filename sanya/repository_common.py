@@ -9,9 +9,12 @@ class AmbiguousUsername(ValueError):
 
 def _parse_created_at(row: sqlite3.Row) -> datetime | None:
     try:
-        return datetime.fromisoformat(row["created_at"])
+        parsed = datetime.fromisoformat(row["created_at"])
     except (TypeError, ValueError):
         return None
+    if parsed.tzinfo is not None:
+        parsed = parsed.astimezone(timezone.utc).replace(tzinfo=None)
+    return parsed
 
 
 def _now_ms() -> str:

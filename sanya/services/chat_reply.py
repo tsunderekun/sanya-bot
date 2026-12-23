@@ -532,9 +532,6 @@ async def _fresh_dialogue_has_lore(
     if not plan.use_history:
         return False
     has_reply_context = bool(ctx.thread.strip() or ctx.branch_history)
-    if ctx.reply_to_id is not None:
-        # An explicit reply already supplies the immediate context to interpret.
-        return has_reply_context
     texts: list[str] = []
     if ctx.thread.strip():
         texts.append(ctx.thread)
@@ -542,14 +539,15 @@ async def _fresh_dialogue_has_lore(
         content = row["content"] if hasattr(row, "keys") else ""
         if content:
             texts.append(str(content))
-    rows = await ctx.db.run(
-        Repository.get_dialogue_rows,
-        ctx.chat_id,
-        ctx.user_id,
-        ctx.message.message_id,
-        limit=6,
-    )
-    texts.extend(str(row["content"]) for row in rows or () if row["content"])
+    if ctx.reply_to_id is None:
+        rows = await ctx.db.run(
+            Repository.get_dialogue_rows,
+            ctx.chat_id,
+            ctx.user_id,
+            ctx.message.message_id,
+            limit=6,
+        )
+        texts.extend(str(row["content"]) for row in rows or () if row["content"])
     if not texts:
         return False
     query_tokens = _lore_tokens(ctx.query_text)

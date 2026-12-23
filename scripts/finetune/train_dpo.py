@@ -13,7 +13,7 @@ import json
 import sys
 from pathlib import Path
 
-from .train_lora import QWEN_TARGET_MODULES
+from .train_lora import _positive_float, _positive_int, resolve_target_modules
 
 
 def build_parser() -> argparse.ArgumentParser:
@@ -26,14 +26,19 @@ def build_parser() -> argparse.ArgumentParser:
         "--model", default="Qwen/Qwen3-4B-Instruct-2507"
     )
     parser.add_argument("--output", required=True, type=Path)
-    parser.add_argument("--epochs", type=float, default=1.0)
-    parser.add_argument("--lr", type=float, default=5e-5)
-    parser.add_argument("--beta", type=float, default=0.1)
-    parser.add_argument("--batch-size", type=int, default=1)
-    parser.add_argument("--grad-accum", type=int, default=8)
-    parser.add_argument("--max-length", type=int, default=1024)
-    parser.add_argument("--lora-r", type=int, default=16)
-    parser.add_argument("--lora-alpha", type=int, default=32)
+    parser.add_argument("--epochs", type=_positive_float, default=1.0)
+    parser.add_argument("--lr", type=_positive_float, default=5e-5)
+    parser.add_argument("--beta", type=_positive_float, default=0.1)
+    parser.add_argument("--batch-size", type=_positive_int, default=1)
+    parser.add_argument("--grad-accum", type=_positive_int, default=8)
+    parser.add_argument("--max-length", type=_positive_int, default=1024)
+    parser.add_argument("--lora-r", type=_positive_int, default=16)
+    parser.add_argument("--lora-alpha", type=_positive_int, default=32)
+    parser.add_argument(
+        "--target-modules",
+        default="auto",
+        help="comma-separated LoRA target modules, or 'auto' by model family",
+    )
     parser.add_argument("--dry-run", action="store_true")
     return parser
 
@@ -49,7 +54,9 @@ def load_pairs(path: Path) -> list[dict[str, str]]:
             row = json.loads(line)
         except json.JSONDecodeError as exc:
             raise ValueError(f"{path.name}:{number}: invalid JSON: {exc}") from exc
-        prompt = " ".join(str(row.get("prompt") or "").split())
+        if not isinstance(row, dict):
+            raise ValueError(f"{path.name}:{number}: expected a JSON object")
+        prompt = str(row.get("prompt") or "").strip()
         chosen = str(row.get("chosen") or "").strip()
         rejected = str(row.get("rejected") or "").strip()
         if not prompt or not chosen or not rejected:
@@ -142,7 +149,7 @@ def main(argv: list[str] | None = None) -> int:
         lora_dropout=0.05,
         bias="none",
         task_type="CAUSAL_LM",
-        target_modules=list(QWEN_TARGET_MODULES),
+        target_modules=resolve_target_modules(args.model, args.target_modules),
     )
 
     config = DPOConfig(

@@ -184,25 +184,33 @@ class Ollama:
         async with self._lock:
             try:
                 for think in thinking:
-                    content, reason = await self._post(
-                        {
-                            "model": self.model,
-                            "messages": context,
-                            "stream": False,
-                            "think": think,
-                            "keep_alive": OLLAMA_KEEP_ALIVE,
-                            **({"format": response_schema} if response_schema is not None else {}),
-                            "options": {
-                                "num_ctx": 16384,
-                                "num_predict": on if think else off,
-                                "temperature": temp,
-                                "top_p": 0.90,
-                                "repeat_penalty": 1.20,
-                                "repeat_last_n": 160,
+                    try:
+                        content, reason = await self._post(
+                            {
+                                "model": self.model,
+                                "messages": context,
+                                "stream": False,
+                                "think": think,
+                                "keep_alive": OLLAMA_KEEP_ALIVE,
+                                **({"format": response_schema} if response_schema is not None else {}),
+                                "options": {
+                                    "num_ctx": 16384,
+                                    "num_predict": on if think else off,
+                                    "temperature": temp,
+                                    "top_p": 0.90,
+                                    "repeat_penalty": 1.20,
+                                    "repeat_last_n": 160,
+                                },
                             },
-                        },
-                        timeout=180.0,
-                    )
+                            timeout=180.0,
+                        )
+                    except httpx.HTTPStatusError as exc:
+                        if think and exc.response.status_code == 400:
+                            log.warning(
+                                "Ollama отклонил think=True (HTTP 400), повтор с think=False"
+                            )
+                            continue
+                        raise
                     if content:
                         if complete and reason == "length":
                             continue
@@ -321,9 +329,9 @@ class Ollama:
         }
         try:
             async with self._lock:
+                used_fallback = False
                 try:
                     content, _ = await self._post(payload, timeout=45.0)
-                    return content
                 except httpx.HTTPStatusError as error:
                     status = error.response.status_code
                     if status not in (400, 404):
@@ -336,11 +344,13 @@ class Ollama:
                         VISION_FALLBACK_MODEL,
                     )
                     content, _ = await self._post(fallback, timeout=45.0)
-                log.info(
-                    "Vision-анализ выполнен запасной моделью %s вместо %s",
-                    VISION_FALLBACK_MODEL,
-                    VISION_MODEL_NAME,
-                )
+                    used_fallback = True
+                if used_fallback:
+                    log.info(
+                        "Vision-анализ выполнен запасной моделью %s вместо %s",
+                        VISION_FALLBACK_MODEL,
+                        VISION_MODEL_NAME,
+                    )
                 return content
         except (httpx.HTTPError, ValueError, TypeError, KeyError, AttributeError):
             log.exception("Ошибка vision-анализа")

@@ -187,7 +187,17 @@ def _fallback_move(board: "chess.Board") -> "chess.Move | None":
 
 
 async def _bot_move(board: "chess.Board") -> "chess.Move | None":
-    move = await asyncio.to_thread(_engine_move_sync, board.copy())
+    try:
+        move = await asyncio.wait_for(
+            asyncio.to_thread(_engine_move_sync, board.copy()),
+            timeout=max(5.0, STOCKFISH_MOVETIME + 3.0),
+        )
+    except (asyncio.TimeoutError, TimeoutError):
+        log.warning("Stockfish не уложился в таймаут; играю запасным ходом")
+        move = None
+    except Exception:
+        log.exception("Stockfish упал; играю запасным ходом")
+        move = None
     if move is None or move not in board.legal_moves:
         move = _fallback_move(board)
     return move
@@ -208,12 +218,15 @@ def _game_over_reply(board: "chess.Board", san: str, *, bot_won: bool) -> str | 
         return "Ничья, {} — ни у кого нет материала".format(san)
     if board.is_seventyfive_moves() or board.is_fivefold_repetition():
         return "Ничья, {}".format(san)
+    if board.can_claim_fifty_moves() or board.can_claim_threefold_repetition():
+        return "Ничья, {} — правило 50 ходов или повторение".format(san)
+    if board.is_game_over():
+        return "Игра окончена"
     return None
 
 
 def _bot_move_reply(board: "chess.Board", move: "chess.Move") -> tuple[str, str]:
     """Push the bot move and return (reply, updated-san)."""
-    before = board.turn
     san = _push(board, move)
     over = _game_over_reply(board, san, bot_won=True)
     if over:
@@ -221,18 +234,18 @@ def _bot_move_reply(board: "chess.Board", move: "chess.Move") -> tuple[str, str]
     line = "Хожу {}".format(san)
     if board.is_check():
         line += " — шах"
-    _ = before
     return line + "\nТвой ход", san
 
 
-def _board_after_opponent(
+def _opponent_moves(
     board: "chess.Board", tokens: list[str]
-) -> "chess.Move | None":
-    for token in reversed(tokens):
+) -> list["chess.Move"]:
+    moves: list["chess.Move"] = []
+    for token in tokens:
         move = _apply_token(board, token)
-        if move is not None:
-            return move
-    return None
+        if move is not None and move not in moves:
+            moves.append(move)
+    return moves
 
 
 async def handle_chess_message(
@@ -244,8 +257,11 @@ async def handle_chess_message(
     game = await db.run(Repository.get_chess_game, chat_id)
     if game is not None:
         if _RESET.search(text):
+            if game["opponent_id"] != user_id:
+                return "Это партия не с тобой, не лезь"
             await db.run(Repository.delete_chess_game, chat_id)
-            return await _start_game(db, chat_id, user_id, text)
+            started = await _start_game(db, chat_id, user_id, text)
+            return started or "Партия сброшена. Скажи, за кого играем"
         return await _handle_active(db, chat_id, user_id, text, game)
     return await _start_game(db, chat_id, user_id, text)
 
@@ -308,7 +324,12 @@ async def _handle_active(
         return "Ок, сдался так сдался\nСкажи, если заново хочешь"
     if not chessish:
         return None
-    board = chess.Board(game["fen"])
+    try:
+        board = chess.Board(game["fen"])
+    except Exception:
+        await db.run(Repository.delete_chess_game, chat_id)
+        log.warning("Битый FEN в chess_games chat_id=%s; партия сброшена", chat_id)
+        return "Партия в базе побилась, сбросил. Начни заново"
     sans = game["moves"].split()
     bot_color = game["bot_color"]
     opponent_turn = board.turn == (
@@ -328,10 +349,12 @@ async def _handle_active(
             board, sans = replay
             moved = True
         elif opponent_turn:
-            move = _board_after_opponent(board, tokens)
-            if move is not None:
-                sans.append(_push(board, move))
+            moves = _opponent_moves(board, tokens)
+            if len(moves) == 1:
+                sans.append(_push(board, moves[0]))
                 moved = True
+            elif len(moves) > 1:
+                return "Один ход давай, не понял"
             else:
                 return "Так не ходит, проверь ход"
     if opponent_turn and not moved and tokens:

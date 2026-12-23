@@ -62,6 +62,13 @@ class VisionFallbackTests(unittest.IsolatedAsyncioTestCase):
             llm._post.await_args_list[1].args[0]["model"], FALLBACK
         )
 
+    async def test_primary_success_does_not_log_fallback(self):
+        llm = Ollama(Mock())
+        llm._post = AsyncMock(return_value=("На фото кот", "stop"))
+        with self.assertNoLogs("sanya.llm", level="INFO"):
+            answer = await llm.describe_image(IMAGE)
+        self.assertEqual(answer, "На фото кот")
+
     async def test_server_error_is_not_retried(self):
         llm = Ollama(Mock())
         llm._post = AsyncMock(side_effect=status_error(500))

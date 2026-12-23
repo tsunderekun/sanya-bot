@@ -90,7 +90,6 @@ def build_dispatcher() -> Dispatcher:
 async def _db_maintenance(db: Database) -> None:
     """Drop stale processed marks even if the bot never restarts."""
     while True:
-        await asyncio.sleep(6 * 3600)
         try:
             removed = await db.run(
                 Repository.prune_processed_messages, PROCESSED_MESSAGES_TTL_DAYS
@@ -124,6 +123,7 @@ async def _db_maintenance(db: Database) -> None:
                 )
         except Exception:
             logging.exception("Не удалось почистить старую историю сообщений")
+        await asyncio.sleep(6 * 3600)
 
 
 async def main():
@@ -162,19 +162,19 @@ async def main():
         httpx.AsyncClient(trust_env=False) as client,
     ):
         await register_commands(bot)
-        await db.run(
-            Repository.prune_processed_messages, PROCESSED_MESSAGES_TTL_DAYS
-        )
-        # Pending marks belong to queue items lost with the previous process.
-        await db.run(Repository.clear_pending_processed_messages)
         try:
+            await db.run(
+                Repository.prune_processed_messages, PROCESSED_MESSAGES_TTL_DAYS
+            )
+            # Pending marks belong to queue items lost with the previous process.
+            await db.run(Repository.clear_pending_processed_messages)
             await db.run(Repository.prune_queued_requests, QUEUED_REQUESTS_KEEP_DAYS)
         except Exception:
             logging.exception("Не удалось почистить старые задания очереди")
         llm = Ollama(client)
         try:
             override = MODEL_OVERRIDE_PATH.read_text(encoding="utf-8").strip()
-        except OSError:
+        except (OSError, UnicodeError):
             override = ""
         if override:
             llm.set_model(override)

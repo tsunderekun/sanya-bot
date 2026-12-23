@@ -41,6 +41,39 @@ def test_load_pairs_skips_incomplete_rows(tmp_path: Path) -> None:
     assert pairs[0]["chosen"] == "хороший ответ"
 
 
+def test_load_pairs_preserves_prompt_lines_and_rejects_non_objects(tmp_path: Path) -> None:
+    path = tmp_path / "pairs.jsonl"
+    prompt = "[Витя]: привет\n[Спермер]: как сам"
+    path.write_text(
+        json.dumps({"prompt": prompt, "chosen": "норм", "rejected": "плохо"}, ensure_ascii=False)
+        + "\n[1, 2]\n",
+        encoding="utf-8",
+    )
+    try:
+        load_pairs(path)
+    except ValueError as exc:
+        assert "expected a JSON object" in str(exc)
+    else:  # pragma: no cover
+        raise AssertionError("ValueError expected")
+
+    path.write_text(
+        json.dumps({"prompt": prompt, "chosen": "норм", "rejected": "плохо"}, ensure_ascii=False)
+        + "\n",
+        encoding="utf-8",
+    )
+    pairs = load_pairs(path)
+    assert pairs[0]["prompt"] == prompt
+
+
+def test_parser_rejects_non_positive_values() -> None:
+    for args in (["--epochs", "0"], ["--lr", "-1"], ["--batch-size", "0"]):
+        try:
+            build_parser().parse_args(["--data", "p.jsonl", "--output", "out", *args])
+        except SystemExit:
+            continue
+        raise AssertionError(args)
+
+
 def test_load_pairs_reports_bad_json(tmp_path: Path) -> None:
     path = tmp_path / "pairs.jsonl"
     path.write_text("not json\n", encoding="utf-8")

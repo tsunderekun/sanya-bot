@@ -71,6 +71,26 @@ class ThinkingPolicyGenerateTests(unittest.IsolatedAsyncioTestCase):
         )
         await llm._client.aclose()
 
+    async def test_think_400_retries_without_thinking(self):
+        request = httpx.Request("POST", "http://localhost:11434/api/chat")
+        response = httpx.Response(400, request=request)
+
+        async def post(payload, timeout, **kwargs):
+            if payload["think"]:
+                raise httpx.HTTPStatusError("HTTP 400", request=request, response=response)
+            return "ответ", "stop"
+
+        llm = self._llm([])
+        llm._post = AsyncMock(side_effect=post)
+        with (
+            patch("sanya.llm.ENABLE_THINKING", True),
+            patch("sanya.llm.THINKING_POLICY", "always"),
+        ):
+            answer = await llm.generate([_turn("привет")])
+        self.assertEqual(answer, "ответ")
+        self.assertEqual([p["think"] for p in self._payloads(llm)], [True, False])
+        await llm._client.aclose()
+
     async def test_auto_chat_skips_thinking(self):
         llm = self._llm([("ответ", "stop")])
         with (

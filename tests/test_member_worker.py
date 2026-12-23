@@ -50,6 +50,22 @@ class MemberWorkerTests(unittest.IsolatedAsyncioTestCase):
         with patch("sanya.member_worker.TELEGRAM_PROXY", "ftp://127.0.0.1:21"):
             self.assertIsNone(_proxy())
 
+        with patch(
+            "sanya.member_worker.TELEGRAM_PROXY", "http://127.0.0.1:notaport"
+        ), self.assertLogs("sanya.member_worker", level="WARNING"):
+            self.assertIsNone(_proxy())
+
+    async def test_empty_sync_keeps_cached_members(self):
+        await self.db.run(Repository.register_member_sync_chat, -100, "Test chat")
+        await self.db.run(
+            Repository.replace_chat_members, -100, [(2, "Аня", "", "", False)]
+        )
+        count = await sync_chat(FakeClient([]), self.db, -100)
+        self.assertIsNone(count)
+        roster = await self.db.run(Repository.get_member_roster, -100)
+        self.assertEqual([row["user_id"] for row in roster["members"]], [2])
+        self.assertIn("участники не получены", roster["last_error"])
+
     async def test_worker_exits_without_api_credentials(self):
         with (
             patch("sanya.member_worker.BOT_TOKEN", "123:test"),

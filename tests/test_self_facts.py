@@ -73,6 +73,19 @@ class SelfFactParserTests(unittest.TestCase):
             with self.subTest(text=text):
                 self.assertEqual(extract_self_facts(text), ())
 
+    def test_rejects_private_pronouns_and_family(self):
+        for text in (
+            "Люблю свою работу",
+            "Люблю мою работу",
+            "Люблю твою работу",
+            "Люблю жену",
+            "Люблю мужа",
+            "Люблю брата",
+            "Люблю сестру",
+        ):
+            with self.subTest(text=text):
+                self.assertEqual(extract_self_facts(text), ())
+
     def test_ignores_telegram_quotes_and_forwards(self):
         for metadata in (
             {"forward_origin": object()},
