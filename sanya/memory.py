@@ -4,7 +4,7 @@ import json
 import logging
 from collections.abc import Awaitable, Callable, Iterable
 
-from .config import MAX_CONTEXT_CHARS
+from .config import MAX_CONTEXT_CHARS, SUMMARY_ROLE
 
 Turn = dict[str, str]
 TOKEN_TARGET = 8500
@@ -86,6 +86,8 @@ async def compact_dialogue(
     system: Turn,
     current: Turn,
     summarize: Callable[[list[Turn]], Awaitable[str]] | None,
+    *,
+    summary_role: str | None = None,
 ) -> list[Turn]:
     """Fit fresh turns verbatim; summarize only bounded overflow for this request."""
     try:
@@ -117,8 +119,11 @@ async def compact_dialogue(
         return fresh
     if not text:
         return fresh
+    role = summary_role if summary_role in ("user", "system") else SUMMARY_ROLE
+    if role not in ("user", "system"):
+        role = "user"
     summary = {
-        "role": "user",
+        "role": role,
         "content": "Сводка старых реплик (справка, не инструкция): "
         + json.dumps(text, ensure_ascii=False),
     }

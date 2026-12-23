@@ -136,6 +136,9 @@ MAX_HISTORY = max(1, min(250, _int_env("MAX_HISTORY_LENGTH", 100)))
 # Пауза в часах, после которой начинается новый диалог. 0 отключает границу.
 SESSION_IDLE_HOURS = max(0.0, _float_env("SESSION_IDLE_HOURS", 6.0))
 MAX_CONTEXT_CHARS = max(1, min(14000, _int_env("MAX_CONTEXT_CHARS", 14000)))
+SUMMARY_ROLE = (os.getenv("SUMMARY_ROLE") or "user").strip().lower()
+if SUMMARY_ROLE not in ("user", "system"):
+    SUMMARY_ROLE = "user"
 # Сколько дней хранить отметки об обработанных Telegram-сообщениях.
 PROCESSED_MESSAGES_TTL_DAYS = max(1, _int_env("PROCESSED_MESSAGES_TTL_DAYS", 7))
 # Retention истории: сколько последних сообщений на чат хранить в messages.

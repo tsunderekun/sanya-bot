@@ -690,6 +690,42 @@ class EvalScriptRegressions(unittest.TestCase):
         self.assertEqual(pairs[0]["chosen"], "good")
 
 
+class EvalAsyncRegressions(unittest.IsolatedAsyncioTestCase):
+    async def test_eval_llm_summarize_dialogue_contract(self):
+        import httpx
+
+        from scripts.eval.runner import EvalLLM
+
+        seen = []
+
+        def respond(request):
+            payload = json.loads(request.content)
+            seen.append(payload)
+            return httpx.Response(
+                200,
+                json={
+                    "message": {"content": '{"summary":"Кратко о главном"}'},
+                    "done_reason": "stop",
+                },
+            )
+
+        async with httpx.AsyncClient(
+            transport=httpx.MockTransport(respond)
+        ) as client:
+            llm = EvalLLM(
+                model="m",
+                base_url="http://x",
+                seed=42,
+                client=client,
+            )
+            result = await llm.summarize_dialogue(
+                [{"role": "user", "content": "факт"}]
+            )
+        self.assertEqual(result, "Кратко о главном")
+        self.assertFalse(seen[0]["think"])
+        self.assertEqual(seen[0]["format"], "json")
+
+
 class ScriptRegressions(unittest.TestCase):
     def test_eval_stats_rejects_duplicate_pairs_and_manifest_drift(self):
         case = {"id": "a", "seed": 42, "status": "ok", "quality": {"passed": True}}

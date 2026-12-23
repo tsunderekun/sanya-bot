@@ -354,7 +354,10 @@ class DialogueContextTests(unittest.IsolatedAsyncioTestCase):
                 history[-3:],
             )
             summarize.assert_not_awaited()
-            result = await compact_dialogue(history, system, current, summarize)
+            result = await compact_dialogue(
+                history, system, current, summarize, summary_role="user"
+            )
+            self.assertEqual(result[0]["role"], "user")
             summarize.assert_awaited_once()
             self.assertTrue(
                 any(
@@ -367,6 +370,11 @@ class DialogueContextTests(unittest.IsolatedAsyncioTestCase):
             self.assertEqual(
                 fit_prompt(system, [*result, current]), [system, *result, current]
             )
+            summarize.return_value = "Ещё одна сводка"
+            system_summary = await compact_dialogue(
+                history, system, current, summarize, summary_role="system"
+            )
+            self.assertEqual(system_summary[0]["role"], "system")
             summarize.return_value = ""
             fallback = await compact_dialogue(history, system, current, summarize)
             self.assertEqual(fallback, fit_prompt(system, [*history, current])[1:-1])
