@@ -17,6 +17,7 @@ class StickersMixin:
         is_default: bool = False,
         added_by: int = 0,
         *,
+        chat_id: int = 0,
         stickers: List[Dict] | None = None,
     ):
         """Добавляет или обновляет стикерпак в БД."""
@@ -24,13 +25,13 @@ class StickersMixin:
             with self.connection as conn:
                 conn.execute(
                     """
-                    INSERT INTO sticker_packs (pack_name, title, is_default, added_by, created_at)
-                    VALUES (?, ?, ?, ?, CURRENT_TIMESTAMP)
-                    ON CONFLICT(pack_name) DO UPDATE SET
+                    INSERT INTO sticker_packs (chat_id, pack_name, title, is_default, added_by, created_at)
+                    VALUES (?, ?, ?, ?, ?, CURRENT_TIMESTAMP)
+                    ON CONFLICT(chat_id, pack_name) DO UPDATE SET
                         title = CASE WHEN sticker_packs.title != '' THEN sticker_packs.title ELSE excluded.title END,
                         is_default = CASE WHEN sticker_packs.is_default = 1 THEN 1 ELSE excluded.is_default END;
                 """,
-                    (pack_name, title, 1 if is_default else 0, added_by),
+                    (chat_id, pack_name, title, 1 if is_default else 0, added_by),
                 )
                 if stickers is not None:
                     self._save_cached_stickers(conn, stickers)
@@ -39,19 +40,25 @@ class StickersMixin:
             logger.error(f"Ошибка сохранения стикерпака {pack_name}: {e}")
             return False
 
-    def remove_sticker_pack(self, pack_name: str) -> bool:
+    def remove_sticker_pack(self, pack_name: str, *, chat_id: int = 0) -> bool:
         """Удаляет добавленный пользователями стикерпак и его кэш (базовые защищены)."""
         try:
             with self.connection as conn:
                 cur = conn.execute(
-                    "DELETE FROM sticker_packs WHERE pack_name = ? COLLATE NOCASE AND is_default = 0",
-                    (pack_name,),
+                    "DELETE FROM sticker_packs "
+                    "WHERE chat_id = ? AND pack_name = ? COLLATE NOCASE AND is_default = 0",
+                    (chat_id, pack_name),
                 )
                 if cur.rowcount > 0:
-                    conn.execute(
-                        "DELETE FROM cached_stickers WHERE pack_name = ? COLLATE NOCASE",
+                    remaining = conn.execute(
+                        "SELECT 1 FROM sticker_packs WHERE pack_name = ? COLLATE NOCASE LIMIT 1",
                         (pack_name,),
-                    )
+                    ).fetchone()
+                    if remaining is None:
+                        conn.execute(
+                            "DELETE FROM cached_stickers WHERE pack_name = ? COLLATE NOCASE",
+                            (pack_name,),
+                        )
                     return True
                 return False
         except Exception as e:
@@ -78,16 +85,28 @@ class StickersMixin:
             pack_name.casefold() == name.casefold() for name in DEFAULT_STICKER_PACKS
         )
 
-    def get_sticker_packs(self) -> List[sqlite3.Row]:
-        """Возвращает список всех стикерпаков в базе."""
+    def get_sticker_packs(self, chat_id: int | None = None) -> List[sqlite3.Row]:
+        """Возвращает список стикерпаков (глобальные и опционально чата)."""
         try:
             with self.connection as conn:
-                cur = conn.execute(
-                    """SELECT p.*, COALESCE(c.cnt, 0) AS sticker_count
-                       FROM sticker_packs p LEFT JOIN (
-                           SELECT pack_name, COUNT(*) AS cnt FROM cached_stickers GROUP BY pack_name
-                       ) c USING (pack_name) ORDER BY p.is_default DESC, p.pack_name ASC"""
-                )
+                if chat_id is None:
+                    cur = conn.execute(
+                        """SELECT p.*, COALESCE(c.cnt, 0) AS sticker_count
+                           FROM sticker_packs p LEFT JOIN (
+                               SELECT pack_name, COUNT(*) AS cnt FROM cached_stickers GROUP BY pack_name
+                           ) c USING (pack_name)
+                           ORDER BY p.is_default DESC, p.pack_name ASC"""
+                    )
+                else:
+                    cur = conn.execute(
+                        """SELECT p.*, COALESCE(c.cnt, 0) AS sticker_count
+                           FROM sticker_packs p LEFT JOIN (
+                               SELECT pack_name, COUNT(*) AS cnt FROM cached_stickers GROUP BY pack_name
+                           ) c USING (pack_name)
+                           WHERE p.chat_id IN (0, ?)
+                           ORDER BY p.is_default DESC, p.pack_name ASC""",
+                        (chat_id,),
+                    )
                 return cur.fetchall()
         except sqlite3.Error:
             logger.exception("Ошибка чтения стикерпаков")
@@ -144,19 +163,30 @@ class StickersMixin:
             return 0
 
     def get_random_sticker(
-        self, emoji: Optional[str] = None, pack_name: Optional[str] = None
+        self,
+        emoji: Optional[str] = None,
+        pack_name: Optional[str] = None,
+        chat_id: int = 0,
     ) -> Optional[sqlite3.Row]:
         """
         Возвращает подходящий стикер для Сани Пониёба:
         - В 98.5% случаев (TOP_STICKERS_CHANCE) выбирает строго из коронных топовых стикеров Сани (sanya_weight >= 9.0).
         - В 1.5% случаев (ультраминимальный шанс) допускается любой другой стикер из кэша базы.
         """
+        scope = (
+            "EXISTS (SELECT 1 FROM sticker_packs sp "
+            "WHERE sp.pack_name = cached_stickers.pack_name "
+            "AND sp.chat_id IN (0, ?))"
+        )
         try:
             with self.connection as conn:
                 # Если явно запрошен конкретный пак
                 if pack_name:
-                    query = "SELECT file_id, file_unique_id, pack_name, emoji, sanya_weight FROM cached_stickers WHERE pack_name = ?"
-                    params = [pack_name]
+                    query = (
+                        "SELECT file_id, file_unique_id, pack_name, emoji, sanya_weight "
+                        "FROM cached_stickers WHERE pack_name = ? AND " + scope
+                    )
+                    params = [pack_name, chat_id]
                     if emoji:
                         clean_emoji = emoji.strip()
                         query += " AND (emoji LIKE ? OR emoji = ?)"
@@ -165,8 +195,9 @@ class StickersMixin:
                     rows = cur.fetchall()
                     if not rows and emoji:
                         cur = conn.execute(
-                            "SELECT file_id, file_unique_id, pack_name, emoji, sanya_weight FROM cached_stickers WHERE pack_name = ?",
-                            (pack_name,),
+                            "SELECT file_id, file_unique_id, pack_name, emoji, sanya_weight "
+                            "FROM cached_stickers WHERE pack_name = ? AND " + scope,
+                            (pack_name, chat_id),
                         )
                         rows = cur.fetchall()
                     if not rows:
@@ -181,12 +212,15 @@ class StickersMixin:
 
                 if prefer_top:
                     # Топ-стикеры Сани (file_id из ORIGINAL_SANYA_TOP_STICKERS или sanya_weight >= 9.0)
-                    top_query = "SELECT file_id, file_unique_id, pack_name, emoji, sanya_weight FROM cached_stickers WHERE sanya_weight >= 9.0"
+                    top_query = (
+                        "SELECT file_id, file_unique_id, pack_name, emoji, sanya_weight "
+                        "FROM cached_stickers WHERE sanya_weight >= 9.0 AND " + scope
+                    )
                     if emoji:
                         clean_emoji = emoji.strip()
                         cur = conn.execute(
                             top_query + " AND (emoji LIKE ? OR emoji = ?)",
-                            (f"%{clean_emoji}%", clean_emoji),
+                            (chat_id, f"%{clean_emoji}%", clean_emoji),
                         )
                         matching_top = cur.fetchall()
                         if matching_top:
@@ -195,7 +229,7 @@ class StickersMixin:
 
                     # Если точного совпадения по эмодзи среди топа нет или эмодзи не задан:
                     # Саня в 98.5% случаев выбирает любой из своих коронных топовых стикеров с учетом их весов!
-                    cur = conn.execute(top_query)
+                    cur = conn.execute(top_query, (chat_id,))
                     top_rows = cur.fetchall()
                     if top_rows:
                         weights = [float(r["sanya_weight"]) for r in top_rows]
@@ -205,8 +239,9 @@ class StickersMixin:
                 if emoji:
                     clean_emoji = emoji.strip()
                     cur = conn.execute(
-                        "SELECT file_id, file_unique_id, pack_name, emoji, sanya_weight FROM cached_stickers WHERE emoji LIKE ? OR emoji = ?",
-                        (f"%{clean_emoji}%", clean_emoji),
+                        "SELECT file_id, file_unique_id, pack_name, emoji, sanya_weight "
+                        "FROM cached_stickers WHERE (emoji LIKE ? OR emoji = ?) AND " + scope,
+                        (f"%{clean_emoji}%", clean_emoji, chat_id),
                     )
                     rows = cur.fetchall()
                     if rows:
@@ -217,7 +252,9 @@ class StickersMixin:
 
                 # Фоллбэк на любой стикер из базы с ультраминимальными весами для не-топа
                 cur = conn.execute(
-                    "SELECT file_id, file_unique_id, pack_name, emoji, sanya_weight FROM cached_stickers"
+                    "SELECT file_id, file_unique_id, pack_name, emoji, sanya_weight "
+                    "FROM cached_stickers WHERE " + scope,
+                    (chat_id,),
                 )
                 all_rows = cur.fetchall()
                 if not all_rows:

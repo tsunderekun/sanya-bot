@@ -22,7 +22,7 @@ def pack_name_from_arg(arg: str) -> str | None:
 
 
 async def cmd_stickers(message: types.Message, db: Database):
-    packs = await db.run(Repository.get_sticker_packs)
+    packs = await db.run(Repository.get_sticker_packs, message.chat.id)
     total_stk = sum(p["sticker_count"] for p in packs)
     if not packs:
         await message.reply(
@@ -109,6 +109,7 @@ async def cmd_addstickers(message: types.Message, bot: Bot, db: Database):
         pack_name,
         s.title,
         added_by=user_id,
+        chat_id=message.chat.id,
         stickers=stk_items,
     ):
         await message.reply("Не удалось сохранить стикерпак в базу")
@@ -141,7 +142,9 @@ async def cmd_delstickers(message: types.Message, db: Database):
         )
         return
 
-    removed = await db.run(Repository.remove_sticker_pack, pack_name)
+    removed = await db.run(
+        Repository.remove_sticker_pack, pack_name, chat_id=message.chat.id
+    )
     if removed:
         await message.reply(f"Снес стикерпак {pack_name} под ноль\nБольше не юзаю")
     else:

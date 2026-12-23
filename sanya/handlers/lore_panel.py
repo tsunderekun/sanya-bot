@@ -4,7 +4,7 @@ from aiogram import types
 from aiogram.exceptions import TelegramAPIError
 
 from ..database import Database
-from ..lore import INITIAL_KENTS_PROFILES
+from ..lore import INITIAL_CHATS_LORE, INITIAL_KENTS_PROFILES
 from ..repository import Repository
 from .access import check_is_admin
 from .reply_style import button, edit_panel, panel_keyboard
@@ -17,6 +17,13 @@ KENT_INPUT = "Ответь на это сообщение новым факто�
 
 def control(label, action, target, value=0):
     return button(label, f"facts:{action}:{target}:{value}")
+
+
+async def _can_manage(chat, actor, target) -> bool:
+    """Kent dossiers are global: only bot owners may mutate them."""
+    if target:
+        return await check_is_admin(None, actor)
+    return await check_is_admin(chat, actor)
 
 
 def kent_name(profile, target):
@@ -91,7 +98,7 @@ async def facts_view(
         rows.append([control("Отмена", "view", target, page)])
     else:
         if is_admin is None:
-            is_admin = await check_is_admin(chat, actor)
+            is_admin = await _can_manage(chat, actor, target)
         if is_admin:
             actions = [control("Добавить факт", "add", target)]
             if facts:
@@ -100,6 +107,10 @@ async def facts_view(
             if facts:
                 rows.append([control("Удалить всё", "wipe", target)])
             if target in INITIAL_KENTS_PROFILES and not facts:
+                rows.append(
+                    [control("Восстановить базовый лор", "restore", target)]
+                )
+            if not target and chat.id in INITIAL_CHATS_LORE and not facts:
                 rows.append(
                     [control("Восстановить базовый лор", "restore", target)]
                 )
@@ -155,8 +166,12 @@ async def save_lore_panel_reply(message, db):
     if target is None:
         return
     actor = message.from_user.id if message.from_user and not message.sender_chat else 0
-    if not await check_is_admin(message.chat, actor):
-        await message.reply("Менять лор могут только админы.")
+    if not await _can_manage(message.chat, actor, target):
+        await message.reply(
+            "Досье кентов меняет только владелец бота."
+            if target
+            else "Менять лор могут только админы."
+        )
         return
     content = (
         message.text or getattr(message, "caption", None) or ""
@@ -221,7 +236,7 @@ async def lore_panel_button(query, db: Database):
         await query.answer("Кнопка устарела.")
         return
     actor = query.from_user.id
-    is_admin = await check_is_admin(msg.chat, actor)
+    is_admin = await _can_manage(msg.chat, actor, target)
     if action in {
         "add",
         "delete",
@@ -231,7 +246,12 @@ async def lore_panel_button(query, db: Database):
         "wipe",
         "wipeconfirm",
     } and not is_admin:
-        await query.answer("Менять лор могут только админы.", show_alert=True)
+        await query.answer(
+            "Досье кентов меняет только владелец бота."
+            if target
+            else "Менять лор могут только админы.",
+            show_alert=True,
+        )
         return
     if action == "wipe":
         getter = (
@@ -273,17 +293,25 @@ async def lore_panel_button(query, db: Database):
         )
         return
     if action == "restore":
-        existing = await db.run(Repository.get_kent_fact_entries, target) if target else []
-        restored = (
-            target in INITIAL_KENTS_PROFILES
-            and not existing
-            and await db.run(Repository.restore_single_kent, target)
-        )
+        if target:
+            existing = await db.run(Repository.get_kent_fact_entries, target)
+            restored = (
+                target in INITIAL_KENTS_PROFILES
+                and not existing
+                and await db.run(Repository.restore_single_kent, target)
+            )
+        else:
+            existing = await db.run(Repository.get_chat_lore_entries, msg.chat.id)
+            restored = (
+                msg.chat.id in INITIAL_CHATS_LORE
+                and not existing
+                and await db.run(Repository.restore_single_chat_lore, msg.chat.id)
+            )
         await query.answer(
             "Базовый лор восстановлен."
             if restored
             else (
-                "У кента уже есть факты."
+                "Факты уже есть."
                 if existing
                 else "Не удалось восстановить лор."
             )

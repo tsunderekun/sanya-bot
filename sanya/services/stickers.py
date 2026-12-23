@@ -68,7 +68,9 @@ async def send_sanya_sticker(
     db: Database,
 ) -> bool:
     """Отправляет подходящий стикер Сани в чат с логированием в базу SQLite."""
-    stk_row = await db.run(Repository.get_random_sticker, emoji, pack_name)
+    stk_row = await db.run(
+        Repository.get_random_sticker, emoji, pack_name, chat_id
+    )
     if not stk_row:
         return False
     try:
@@ -141,6 +143,7 @@ async def sync_sticker_packs(bot: Bot, db: Database):
                 pack_name,
                 s.title,
                 is_default=True,
+                chat_id=0,
                 stickers=stk_items,
             ):
                 logging.warning("Не удалось сохранить стикерпак %s", pack_name)

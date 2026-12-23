@@ -106,6 +106,25 @@ class ImageGeneration:
         ) == "allowed"
 
     async def _run(self, message: types.Message, prompt: str) -> None:
+        reserved_day = None
+        user_id = getattr(getattr(message, "from_user", None), "id", 0)
+
+        async def refund():
+            nonlocal reserved_day
+            if reserved_day is None:
+                return
+            day_to_release, reserved_day = reserved_day, None
+            try:
+                await self._db.run(
+                    Repository.release_image_generation, day_to_release, user_id
+                )
+            except Exception as exc:
+                log.warning(
+                    "Image quota refund failed chat_id=%s error=%s",
+                    getattr(message.chat, "id", 0),
+                    type(exc).__name__,
+                )
+
         try:
             if await safe_mode(self._db, message.chat.id):
                 await message.reply("В сейф-режиме генерация картинок выключена.")
@@ -113,7 +132,6 @@ class ImageGeneration:
             if not await self._has_access(message):
                 return
             day = datetime.now(timezone.utc).date().isoformat()
-            user_id = message.from_user.id
             personal_limit = ADMIN_DAILY_LIMIT if user_id in ADMIN_IDS else USER_DAILY_LIMIT
             quota = await self._db.run(
                 Repository.reserve_image_generation,
@@ -127,19 +145,23 @@ class ImageGeneration:
             if quota is ImageQuota.GLOBAL_LIMIT:
                 await message.reply("Общий дневной лимит картинок закончился. Сброс в 00:00 UTC.")
                 return
+            reserved_day = day
             await message.reply("Рисую. Это может занять до 45 секунд.")
             formatted = await self._llm.rewrite_image_prompt(prompt)
             if not isinstance(formatted, str) or not formatted.strip():
                 formatted = prompt
             if await safe_mode(self._db, message.chat.id) or not await self._has_access(message):
+                await refund()
                 return
             try:
                 image = await self._provider.generate(formatted)
             except TimeoutError:
+                await refund()
                 await message.reply("Генератор не успел ответить. Попробуй позже.")
                 return
             except ImageProviderError as exc:
                 log.warning("FLUX request failed: status=%s", exc.status)
+                await refund()
                 if exc.status == 429:
                     await message.reply("Cloudflare ограничил генерацию. Попробуй позже.")
                 else:
@@ -147,7 +169,11 @@ class ImageGeneration:
                 return
             if not await safe_mode(self._db, message.chat.id) and await self._has_access(message):
                 await message.reply_photo(types.BufferedInputFile(image, filename="sanya-flux.jpg"))
+                reserved_day = None
+            else:
+                await refund()
         except Exception as exc:
+            await refund()
             # Do not emit exception text: it can contain an API request or chat data.
             log.warning(
                 "Image job failed chat_id=%s error=%s",

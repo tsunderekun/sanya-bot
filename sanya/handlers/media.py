@@ -14,7 +14,11 @@ from ..services.booru_confirmation import (
 )
 from ..services.image_generation import MAX_PROMPT, ImageGeneration
 from ..services.queue import RequestQueue
-from ..services.safe_mode import IDEA_DISABLED, safe_mode
+from ..services.safe_mode import (
+    IDEA_DISABLED,
+    IMAGE_SEARCH_DISABLED,
+    safe_mode,
+)
 from ..services.stickers import try_react_whale
 from .command_args import command_args
 from .draw_access import GROUPS, authorize_group_draw, cmd_drawrevoke, decide_group_draw
@@ -28,6 +32,9 @@ async def enqueue_command(message: types.Message, requests: RequestQueue, **kwar
 
 
 async def cmd_search(message: types.Message, requests: RequestQueue, db=None):
+    if db is not None and await safe_mode(db, message.chat.id):
+        await message.reply("В режиме «сейф» веб-поиск отключён.")
+        return
     if db is None or not await safe_mode(db, message.chat.id):
         await try_react_whale(message)
     args = command_args(message)
@@ -38,6 +45,9 @@ async def cmd_search(message: types.Message, requests: RequestQueue, db=None):
 
 
 async def cmd_pic(message: types.Message, requests: RequestQueue, db=None):
+    if db is not None and await safe_mode(db, message.chat.id):
+        await message.reply(IMAGE_SEARCH_DISABLED)
+        return
     if db is None or not await safe_mode(db, message.chat.id):
         await try_react_whale(message)
     args = command_args(message)
@@ -82,6 +92,9 @@ async def cmd_draw(message: types.Message, image_generation: ImageGeneration | N
 
 
 async def cmd_booru(message: types.Message, requests: RequestQueue, db=None):
+    if db is not None and await safe_mode(db, message.chat.id):
+        await message.reply(IMAGE_SEARCH_DISABLED)
+        return
     if db is None or not await safe_mode(db, message.chat.id):
         await try_react_whale(message)
     args = command_args(message)
@@ -93,7 +106,10 @@ async def cmd_booru(message: types.Message, requests: RequestQueue, db=None):
     await enqueue_command(message, requests, force_booru_query=args)
 
 
-async def cmd_slop(message: types.Message, requests: RequestQueue):
+async def cmd_slop(message: types.Message, requests: RequestQueue, db=None):
+    if db is not None and await safe_mode(db, message.chat.id):
+        await message.reply(IMAGE_SEARCH_DISABLED)
+        return
     args = command_args(message)
     if not args:
         await message.reply("Укажи теги через запятую: /slop landscape, general")
@@ -101,7 +117,10 @@ async def cmd_slop(message: types.Message, requests: RequestQueue):
     await enqueue_command(message, requests, force_booru_query=args, slop=True)
 
 
-async def cmd_code(message: types.Message, requests: RequestQueue):
+async def cmd_code(message: types.Message, requests: RequestQueue, db=None):
+    if db is not None and await safe_mode(db, message.chat.id):
+        await message.reply("В режиме «сейф» генерация отключена.")
+        return
     args = command_args(message)
     if not args:
         await message.reply(
@@ -111,7 +130,10 @@ async def cmd_code(message: types.Message, requests: RequestQueue):
     await enqueue_command(message, requests, force_generation=(Mode.CODE, args))
 
 
-async def cmd_prompt(message: types.Message, requests: RequestQueue):
+async def cmd_prompt(message: types.Message, requests: RequestQueue, db=None):
+    if db is not None and await safe_mode(db, message.chat.id):
+        await message.reply("В режиме «сейф» генерация отключена.")
+        return
     args = command_args(message)
     if not args:
         await message.reply(

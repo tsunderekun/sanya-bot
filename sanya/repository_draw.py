@@ -60,6 +60,29 @@ class DrawMixin:
                 (chat_id, user_id),
             ).rowcount == 1
 
+    def release_image_generation(self, day_utc: str, user_id: int) -> None:
+        """Возвращает зарезервированную попытку при сбое провайдера."""
+        with self.connection as conn:
+            conn.execute(
+                "UPDATE image_generation_quota SET attempts = attempts - 1 "
+                "WHERE day_utc = ? AND attempts > 1",
+                (day_utc,),
+            )
+            conn.execute(
+                "DELETE FROM image_generation_quota WHERE day_utc = ? AND attempts <= 1",
+                (day_utc,),
+            )
+            conn.execute(
+                "UPDATE image_generation_user_quota SET attempts = attempts - 1 "
+                "WHERE day_utc = ? AND user_id = ? AND attempts > 1",
+                (day_utc, user_id),
+            )
+            conn.execute(
+                "DELETE FROM image_generation_user_quota "
+                "WHERE day_utc = ? AND user_id = ? AND attempts <= 1",
+                (day_utc, user_id),
+            )
+
     def reserve_image_generation(
         self, day_utc: str, limit: int, user_id: int, user_limit: int | None
     ) -> ImageQuota:

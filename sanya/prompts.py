@@ -1,7 +1,7 @@
 """Character voice, response contracts, and opt-in lore for the Ollama prompt."""
 
+import hashlib
 import re
-from random import random
 
 from .config import STYLE_PROFILE_ENABLED
 from .dossier import SANYA_CORE_FACT, SANYA_SLANG_MARKERS, SANYA_TOPICS
@@ -185,6 +185,12 @@ _LORE_STYLE = (
 )
 
 
+def _ai_expert_enabled(context: str) -> bool:
+    """Deterministic ~10% slice for optional AI-expert framing in prompts."""
+    digest = hashlib.sha256(context[:2000].encode("utf-8")).digest()
+    return digest[0] < 26
+
+
 def build_system_prompt(
     mode: Mode,
     context: str = "",
@@ -223,7 +229,7 @@ def build_system_prompt(
         if mode is Mode.CHAT and STYLE_PROFILE_ENABLED:
             parts.append(STYLE_PROFILE)
         parts.append(CHAT_SOCIAL if mode is Mode.CHAT else SOCIAL)
-        if _AI_TOPIC.search(context[:2000]) and random() < 0.10:
+        if _AI_TOPIC.search(context[:2000]) and _ai_expert_enabled(context):
             parts.append(_AI_EXPERT)
     if mode is not Mode.CODE:
         text = context[:2000]

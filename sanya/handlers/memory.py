@@ -463,10 +463,10 @@ async def cmd_setkent(message: types.Message, db: Database):
         if not entry_ids:
             await message.reply("Укажи хотя бы один ID для удаления!")
             return
-        is_admin = await check_is_admin(message.chat, caller_id)
+        is_admin = await check_is_admin(None, caller_id)
         if not is_admin:
             await message.reply(
-                "слышь, удалять факты из досье кента могут только админы конфы или бота!\nруки убрал"
+                "слышь, досье кентов меняет только владелец бота!\nруки убрал"
             )
             return
         deleted = await db.run(
@@ -533,11 +533,11 @@ async def cmd_setkent(message: types.Message, db: Database):
                 )
         return
 
-    # Защита: менять статус кентов могут админы чата и админы бота
-    is_admin = await check_is_admin(message.chat, caller_id)
+    # Досье кентов глобальное: менять его может только владелец бота.
+    is_admin = await check_is_admin(None, caller_id)
     if not is_admin:
         await message.reply(
-            "слышь ты кто такой чтобы кентов переписывать\nправа не доросли (только для админов конфы и бота)"
+            "слышь ты кто такой чтобы кентов переписывать\nправа не доросли (только владелец бота)"
         )
         return
 
@@ -568,10 +568,10 @@ async def cmd_setkent(message: types.Message, db: Database):
 async def cmd_delkent(message: types.Message, db: Database):
     """Удаляет факт(ы) о кенте по ID (одному или через пробел): /delkent <ID 1> <ID 2>... или /delkent @username <ID 1> <ID 2>..."""
     caller_id = message.from_user.id if message.from_user else 0
-    is_admin = await check_is_admin(message.chat, caller_id)
+    is_admin = await check_is_admin(None, caller_id)
     if not is_admin:
         await message.reply(
-            "слышь, удалять факты о кентах могут только админы конфы или бота!\nруки убрал"
+            "слышь, удалять факты о кентах может только владелец бота!\nруки убрал"
         )
         return
 
@@ -614,10 +614,10 @@ async def cmd_delkent(message: types.Message, db: Database):
 async def cmd_restorekents(message: types.Message):
     """Команда для восстановления базовых кентов конфы (INITIAL_KENTS_PROFILES)."""
     caller_id = message.from_user.id if message.from_user else 0
-    is_admin = await check_is_admin(message.chat, caller_id)
+    is_admin = await check_is_admin(None, caller_id)
     if not is_admin:
         await message.reply(
-            "слышь, восстанавливать кентов могут только админы конфы или создатель бота!\nруки убрал"
+            "слышь, восстанавливать кентов может только владелец бота!\nруки убрал"
         )
         return
 
@@ -659,12 +659,11 @@ async def cb_restorekents(query: CallbackQuery, db: Database):
         return
 
     clicker_id = query.from_user.id
-    chat = query.message.chat if query.message else None
-    clicker_is_admin = await check_is_admin(chat, clicker_id)
+    clicker_is_admin = await check_is_admin(None, clicker_id)
 
     if not clicker_is_admin:
         await query.answer(
-            "Руки убрал, восстанавливать могут только админы чата или бота!",
+            "Руки убрал, восстанавливать может только владелец бота!",
             show_alert=True,
         )
         return
@@ -710,6 +709,23 @@ async def cb_restorekents(query: CallbackQuery, db: Database):
         else:
             await query.answer("Не найден в исходном списке", show_alert=True)
         return
+
+
+async def cmd_restorechatlore(message: types.Message, db: Database):
+    """Восстанавливает недостающие базовые записи INITIAL_CHATS_LORE."""
+    caller_id = message.from_user.id if message.from_user else 0
+    if not await check_is_admin(message.chat, caller_id):
+        await message.reply(
+            "Восстанавливать лор конфы могут только админы чата или владелец бота."
+        )
+        return
+    count = await db.run(Repository.restore_initial_chats_lore)
+    if not count:
+        await message.reply("Не удалось восстановить базовый лор конф.")
+        return
+    await message.reply(
+        f"Проверил базовый лор для {count} конф. Недостающие записи добавлены, ручные факты на месте."
+    )
 
 
 async def cmd_kentsummary(message: types.Message, bot: Bot, db: Database, llm: Ollama):
@@ -1060,6 +1076,16 @@ def make_router() -> Router:
         ),
     )
     router.callback_query.register(cb_restorekents, F.data.startswith("restore:"))
+    router.message.register(
+        cmd_restorechatlore,
+        Command(
+            "restorechatlore",
+            "restoreconflore",
+            "restorechat",
+            "восстановитьлор",
+            "восстановитьлорконфы",
+        ),
+    )
     router.message.register(
         cmd_kentsummary,
         Command(

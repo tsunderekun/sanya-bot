@@ -189,16 +189,19 @@ class FeatureUnitTests(unittest.TestCase):
         )
 
     def test_expert_mode_chance_and_scope(self):
-        with patch("sanya.prompts.random", return_value=0.09):
+        with patch("sanya.prompts._ai_expert_enabled", return_value=True):
             self.assertIn(
                 "Q4_K_M", build_system_prompt(Mode.DETAIL, "как ollama запустить")
             )
             self.assertNotIn("Q4_K_M", build_system_prompt(Mode.CODE, "ollama"))
             self.assertNotIn("Q4_K_M", build_system_prompt(Mode.CHAT, "здорово"))
-        with patch("sanya.prompts.random", return_value=0.1):
+        with patch("sanya.prompts._ai_expert_enabled", return_value=False):
             self.assertNotIn(
                 "Q4_K_M", build_system_prompt(Mode.CHAT, "как ollama запустить")
             )
+        first = build_system_prompt(Mode.DETAIL, "как ollama запустить")
+        second = build_system_prompt(Mode.DETAIL, "как ollama запустить")
+        self.assertEqual(first, second)
 
     def test_database_schema_channel_dedup_and_200_per_chat(self):
         with closing(sqlite3.connect(":memory:")) as conn:

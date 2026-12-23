@@ -2,6 +2,8 @@ import logging
 import sqlite3
 from typing import List, Optional, Tuple
 
+from .lore import INITIAL_CHATS_LORE
+
 logger = logging.getLogger(__name__)
 
 
@@ -145,6 +147,52 @@ class LoreMixin:
             logger.error(f"Ошибка массового удаления записей лора {entry_ids}: {e}")
             return []
         return deleted
+
+    def restore_initial_chats_lore(self) -> int:
+        """Добавляет отсутствующие базовые записи лора конф, не удаляя ручные."""
+        try:
+            with self.connection as conn:
+                for chat_id, data in INITIAL_CHATS_LORE.items():
+                    self._restore_chat_lore(conn, chat_id, data)
+                return len(INITIAL_CHATS_LORE)
+        except Exception as e:
+            logger.error(f"Ошибка восстановления лора конф: {e}")
+            return 0
+
+    def restore_single_chat_lore(self, chat_id: int) -> bool:
+        if chat_id not in INITIAL_CHATS_LORE:
+            return False
+        try:
+            with self.connection as conn:
+                self._restore_chat_lore(conn, chat_id, INITIAL_CHATS_LORE[chat_id])
+            return True
+        except Exception as e:
+            logger.error(f"Ошибка восстановления лора чата {chat_id}: {e}")
+            return False
+
+    def _restore_chat_lore(self, conn, chat_id: int, data) -> None:
+        title = data.get("title") or ""
+        lore = (data.get("lore") or "").strip()
+        conn.execute(
+            """
+            INSERT INTO chat_profiles (chat_id, title, chat_lore, updated_at)
+            VALUES (?, ?, ?, CURRENT_TIMESTAMP)
+            ON CONFLICT(chat_id) DO UPDATE SET
+                chat_lore = CASE WHEN chat_profiles.chat_lore IS NULL OR chat_profiles.chat_lore = '' THEN excluded.chat_lore ELSE chat_profiles.chat_lore END,
+                title = CASE WHEN chat_profiles.title IS NULL OR chat_profiles.title = '' THEN excluded.title ELSE chat_profiles.title END,
+                updated_at = CURRENT_TIMESTAMP;
+            """,
+            (chat_id, title, lore),
+        )
+        if lore:
+            conn.execute(
+                "INSERT INTO chat_lore_entries (chat_id, content, added_by) "
+                "SELECT ?, ?, 0 WHERE NOT EXISTS ("
+                "SELECT 1 FROM chat_lore_entries WHERE chat_id = ? AND content = ?"
+                ")",
+                (chat_id, lore, chat_id, lore),
+            )
+        self._sync_chat_lore_column(conn, chat_id)
 
     def set_chat_lore(self, chat_id: int, title: str, chat_lore: str):
         """Задает или обновляет лор/факты конфы целиком (перезапись)."""

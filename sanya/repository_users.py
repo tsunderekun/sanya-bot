@@ -407,6 +407,18 @@ class UsersMixin:
         """
         try:
             with self.connection as conn:
+                # Ответы бота на вопросы пользователя тоже содержат его текст.
+                conn.execute(
+                    "DELETE FROM messages "
+                    "WHERE role = 'assistant' AND EXISTS ("
+                    "  SELECT 1 FROM messages q "
+                    "  WHERE q.chat_id = messages.chat_id "
+                    "    AND q.user_id = ? "
+                    "    AND q.message_id > 0 "
+                    "    AND q.message_id = messages.reply_to_id"
+                    ")",
+                    (user_id,),
+                )
                 cur_msg = conn.execute(
                     "DELETE FROM messages WHERE user_id = ?", (user_id,)
                 )

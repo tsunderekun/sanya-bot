@@ -492,15 +492,32 @@ def initialize(conn):
             )
 
     # Таблицы стикерпаков и кэшированных стикеров
-    conn.execute("""
+    sticker_packs_schema = """
         CREATE TABLE IF NOT EXISTS sticker_packs (
-            pack_name TEXT PRIMARY KEY,
+            chat_id INTEGER NOT NULL DEFAULT 0,
+            pack_name TEXT NOT NULL,
             title TEXT DEFAULT '',
             is_default BOOLEAN DEFAULT 0,
             added_by INTEGER DEFAULT 0,
-            created_at TIMESTAMP DEFAULT CURRENT_TIMESTAMP
+            created_at TIMESTAMP DEFAULT CURRENT_TIMESTAMP,
+            PRIMARY KEY (chat_id, pack_name)
         );
-    """)
+    """
+    sticker_pack_columns = {
+        row[1] for row in conn.execute("PRAGMA table_info(sticker_packs)").fetchall()
+    }
+    if sticker_pack_columns and "chat_id" not in sticker_pack_columns:
+        conn.execute("ALTER TABLE sticker_packs RENAME TO sticker_packs_legacy")
+        conn.execute(sticker_packs_schema)
+        conn.execute(
+            "INSERT INTO sticker_packs "
+            "(chat_id, pack_name, title, is_default, added_by, created_at) "
+            "SELECT 0, pack_name, title, is_default, added_by, created_at "
+            "FROM sticker_packs_legacy"
+        )
+        conn.execute("DROP TABLE sticker_packs_legacy")
+    else:
+        conn.execute(sticker_packs_schema)
     conn.execute("""
         CREATE TABLE IF NOT EXISTS cached_stickers (
             file_id TEXT PRIMARY KEY,

@@ -15,7 +15,7 @@ from sanya.database import Database
 from sanya.handlers.hardware import cmd_hardware
 from sanya.handlers.memory import cmd_forgetme
 from sanya.intent import Mode
-from sanya.lore import INITIAL_KENTS_PROFILES
+from sanya.lore import INITIAL_CHATS_LORE, INITIAL_KENTS_PROFILES
 from sanya.observations import extract_self_facts
 from sanya.repository import Repository
 from sanya.schema import initialize
@@ -315,6 +315,65 @@ class RepositoryRegressions(unittest.TestCase):
         self.assertEqual(mode, "normal")
         conn.close()
 
+    def test_full_forget_removes_linked_bot_answers_only(self):
+        self.repo.save_message(-100, 1, None, 7, "user", "user", "мой вопрос")
+        self.repo.save_chat_answer(-100, [10, 11], 1, 99, "ответ с текстом")
+        self.repo.save_message(-100, 2, None, 8, "other", "user", "чужой")
+        self.repo.save_chat_answer(-100, [20], 2, 99, "чужой ответ")
+        self.assertEqual(self.repo.clear_user_data(7, delete_profile=False), (1, False))
+        rows = self.conn.execute(
+            "SELECT role, content FROM messages WHERE chat_id = -100 ORDER BY id"
+        ).fetchall()
+        self.assertEqual(
+            [(row["role"], row["content"]) for row in rows],
+            [("user", "чужой"), ("assistant", "чужой ответ")],
+        )
+
+    def test_sticker_packs_are_scoped_per_chat(self):
+        stickers = [
+            {
+                "file_id": "f1",
+                "file_unique_id": "u1",
+                "pack_name": "ChatPack",
+                "emoji": "😁",
+                "sanya_weight": 10.0,
+            }
+        ]
+        self.repo.add_sticker_pack(
+            "ChatPack", "Chat pack", added_by=1, chat_id=-100, stickers=stickers
+        )
+        self.assertIsNotNone(
+            self.repo.get_random_sticker(emoji="😁", chat_id=-100)
+        )
+        self.assertIsNone(self.repo.get_random_sticker(emoji="😁", chat_id=-200))
+        self.assertTrue(
+            self.repo.remove_sticker_pack("ChatPack", chat_id=-200) is False
+        )
+        self.repo.add_sticker_pack(
+            "ChatPack", "Chat pack", added_by=2, chat_id=-200, stickers=[]
+        )
+        self.assertTrue(self.repo.remove_sticker_pack("ChatPack", chat_id=-100))
+        self.assertIsNotNone(
+            self.repo.get_random_sticker(emoji="😁", chat_id=-200)
+        )
+        self.assertTrue(self.repo.remove_sticker_pack("ChatPack", chat_id=-200))
+        self.assertEqual(self.repo.get_cached_stickers_count("ChatPack"), 0)
+        self.assertIsNone(self.repo.get_random_sticker(emoji="😁", chat_id=-200))
+
+    def test_restore_initial_chat_lore_adds_missing_without_touching_manual(self):
+        chat_id = next(iter(INITIAL_CHATS_LORE))
+        self.repo.add_chat_lore_entry(chat_id, "Test", "Ручной факт")
+        self.assertTrue(self.repo.restore_single_chat_lore(chat_id))
+        contents = [row["content"] for row in self.repo.get_chat_lore_entries(chat_id)]
+        self.assertIn("Ручной факт", contents)
+        self.assertGreaterEqual(len(contents), 2)
+        before = list(contents)
+        self.assertTrue(self.repo.restore_single_chat_lore(chat_id))
+        self.assertEqual(
+            [row["content"] for row in self.repo.get_chat_lore_entries(chat_id)],
+            before,
+        )
+
 
 class ServiceRegressions(unittest.IsolatedAsyncioTestCase):
     async def test_booru_confirmation_restores_token_if_enqueue_fails(self):
@@ -342,6 +401,97 @@ class ServiceRegressions(unittest.IsolatedAsyncioTestCase):
         with self.assertRaises(RuntimeError):
             await confirm_booru(callback, requests)
         self.assertIn(token, _pending)
+
+    async def test_safe_mode_blocks_all_generation_commands(self):
+        from sanya.handlers import media
+
+        with tempfile.TemporaryDirectory() as root:
+            async with Database(Path(root) / "safe.db") as db:
+                await db.run(Repository.set_chat_reply_mode, -100, "safe")
+                requests = SimpleNamespace(enqueue=AsyncMock())
+                for handler, text in (
+                    (media.cmd_search, "/s RTX 3070"),
+                    (media.cmd_booru, "/booru mlp"),
+                    (media.cmd_slop, "/slop mlp"),
+                    (media.cmd_code, "/код Python"),
+                    (media.cmd_prompt, "/промпт пони"),
+                ):
+                    message = SimpleNamespace(
+                        text=text,
+                        chat=SimpleNamespace(id=-100, type=ChatType.GROUP),
+                        from_user=SimpleNamespace(id=7, is_bot=False),
+                        reply=AsyncMock(),
+                    )
+                    await handler(message, requests, db)
+                    requests.enqueue.assert_not_awaited()
+                    self.assertIn("сейф", message.reply.await_args.args[0])
+
+    async def test_chat_admin_cannot_mutate_global_kent_dossier(self):
+        from sanya.handlers import lore_panel, memory
+        from sanya.repository import Repository
+
+        with tempfile.TemporaryDirectory() as root:
+            async with Database(Path(root) / "rights.db") as db:
+                await db.run(Repository.add_kent_fact_entry, 1005211563, "Секрет")
+                message = SimpleNamespace(
+                    text="/setkent 1005211563 Новый факт",
+                    chat=SimpleNamespace(id=-100, type=ChatType.GROUP),
+                    from_user=SimpleNamespace(id=7, username="local", first_name="Admin"),
+                    reply=AsyncMock(),
+                    reply_to_message=None,
+                )
+                async def is_admin(chat, user_id):
+                    return chat is not None and chat.id == -100
+
+                with patch("sanya.handlers.memory.check_is_admin", is_admin):
+                    await memory.cmd_setkent(message, db)
+                self.assertIn("владелец", message.reply.await_args.args[0])
+                rows = await db.run(Repository.get_kent_fact_entries, 1005211563)
+                contents = [row["content"] for row in rows]
+                self.assertIn("Секрет", contents)
+                self.assertNotIn("Новый факт", contents)
+
+                with patch("sanya.handlers.lore_panel.check_is_admin", is_admin):
+                    self.assertFalse(
+                        await lore_panel._can_manage(
+                            message.chat, 7, 1005211563
+                        )
+                    )
+                    self.assertTrue(await lore_panel._can_manage(message.chat, 7, 0))
+
+                from sanya.services import image_generation
+
+                provider = SimpleNamespace(
+                    generate=AsyncMock(
+                        side_effect=image_generation.ImageProviderError(500)
+                    )
+                )
+                llm = SimpleNamespace(
+                    rewrite_image_prompt=AsyncMock(return_value="prompt")
+                )
+                draw_message = SimpleNamespace(
+                    chat=SimpleNamespace(id=42, type=ChatType.PRIVATE),
+                    from_user=SimpleNamespace(id=42),
+                    reply=AsyncMock(),
+                    reply_photo=AsyncMock(),
+                )
+                service = image_generation.ImageGeneration(provider, db, llm)
+                self.assertTrue(service.start(draw_message, "трамвай"))
+                await service._task
+                day = datetime.now(timezone.utc).date().isoformat()
+                quota = await db.run(
+                    lambda repo: repo.connection.execute(
+                        "SELECT COUNT(*) FROM image_generation_quota WHERE day_utc = ?",
+                        (day,),
+                    ).fetchone()[0]
+                )
+                user_quota = await db.run(
+                    lambda repo: repo.connection.execute(
+                        "SELECT COUNT(*) FROM image_generation_user_quota WHERE day_utc = ? AND user_id = 42",
+                        (day,),
+                    ).fetchone()[0]
+                )
+                self.assertEqual((quota, user_quota), (0, 0))
 
     async def test_dialogue_notes_clamps_lore_level(self):
         with tempfile.TemporaryDirectory() as root:
