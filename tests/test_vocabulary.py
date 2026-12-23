@@ -63,6 +63,13 @@ class VocabularyTests(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(builtin_definition("что за сотик?")[0], "сотик")
         self.assertEqual(builtin_definition("что за сотик?")[1], "телефон")
         self.assertEqual(builtin_definition("что за краштест?")[1], "проверка девайса на прочность об пол")
+        self.assertIn("нейросеть", builtin_definition("что за чуркапт?")[1])
+        self.assertEqual(builtin_definition("что значит о курва?")[1], "восторг")
+        self.assertIn("дважды", builtin_definition("что такое как тебя ебать?")[1])
+        self.assertEqual(builtin_definition("что за мутант?")[1], "китайская материнка-франкенштейн")
+        self.assertIn("операции", builtin_definition("что за цель?")[1])
+        self.assertEqual(builtin_definition("что за кезик?")[0], "кезик")
+        self.assertIn("отрубиться", builtin_definition("что за кезик?")[1])
         self.assertIsNone(builtin_definition("что за принтер?"))
         self.assertIsNone(builtin_definition("как настроить dns?"))
         self.assertEqual(builtin_definition("что за слойпер?")[0], "слойпер")
@@ -124,7 +131,7 @@ class VocabularyTests(unittest.IsolatedAsyncioTestCase):
                 await process_chat_message(message, bot, db=db, llm=llm)
         self.assertEqual(
             send.await_args.args[3],
-            "жодик — HDD; иногда — неясная деталь или заглушка вместо другой",
+            "жодик — HDD; неясная деталь или заглушка, вставленная вместо другой",
         )
 
     async def test_custom_definition_and_rofl_context(self):
