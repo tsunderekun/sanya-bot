@@ -26,7 +26,9 @@ def build_turn(
 ) -> Turn:
     parts = []
     if thread:
-        parts.append("Контекст реплая: " + json.dumps(thread, ensure_ascii=False))
+        parts.append(
+            "Контекст реплая: " + json.dumps(thread[:1300], ensure_ascii=False)
+        )
     if search:
         parts.append("Данные из сети: " + json.dumps(search[:1300], ensure_ascii=False))
     if notes:

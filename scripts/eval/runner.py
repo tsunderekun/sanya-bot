@@ -1068,12 +1068,16 @@ async def run_case(
                     with pipeline_patches:
                         queue = _TrackingRequestQueue()
                         done = asyncio.Event()
+                        process_error: BaseException | None = None
 
                         async def process(message, **kwargs):
+                            nonlocal process_error
                             try:
                                 await process_chat_message(
                                     message, bot, db=db, llm=llm, **kwargs
                                 )
+                            except Exception as exc:
+                                process_error = exc
                             finally:
                                 done.set()
 
@@ -1096,6 +1100,8 @@ async def run_case(
                                 raise TimeoutError(
                                     "command did not finish processing"
                                 ) from exc
+                            if process_error is not None:
+                                raise process_error
                         finally:
                             worker.cancel()
                             await asyncio.gather(worker, return_exceptions=True)

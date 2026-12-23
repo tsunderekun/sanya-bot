@@ -29,6 +29,9 @@ VALID_MODES = frozenset({"chat", "detail", "code", "prompt"})
 VALID_CHAT_TYPES = frozenset({"private", "supergroup"})
 VALID_REPLY_MODES = frozenset({"normal", "rofl", "safe"})
 VALID_MESSAGE_ROLES = frozenset({"user", "assistant"})
+VALID_COMMANDS = frozenset(
+    {"search", "pic", "booru", "slop", "code", "prompt", "idea", "gpu", "help"}
+)
 SETUP_KEYS = frozenset(
     {
         "author_notes",
@@ -212,9 +215,12 @@ def load_cases(path: Path) -> list[Case]:
                     raise ValueError(f"{where}: '{key}' must be a string")
             if "messages" not in raw:
                 raise ValueError(f"{where}: 'messages' is required")
-            setup = raw.get("setup") or {}
-            if not isinstance(setup, dict):
+            setup_raw = raw.get("setup", {})
+            if setup_raw is None:
+                setup_raw = {}
+            if not isinstance(setup_raw, dict):
                 raise ValueError(f"{where}: 'setup' must be a JSON object")
+            setup = setup_raw
             command = raw.get("command")
             if command is not None and not isinstance(command, str):
                 raise ValueError(f"{where}: 'command' must be a string")
@@ -225,6 +231,23 @@ def load_cases(path: Path) -> list[Case]:
                 raise ValueError(
                     f"{where}: 'reply_to' must be an integer or null"
                 )
+            expect_raw = raw.get("expect", [])
+            if expect_raw is None:
+                expect_raw = []
+            forbid_raw = raw.get("forbid", [])
+            if forbid_raw is None:
+                forbid_raw = []
+            source = raw.get("source", "")
+            if not isinstance(source, str):
+                raise ValueError(f"{where}: 'source' must be a string")
+            for key, default in (
+                ("flaky", False),
+                ("allow_empty", False),
+                ("command_e2e", False),
+            ):
+                value = raw.get(key, default)
+                if not isinstance(value, bool):
+                    raise ValueError(f"{where}: '{key}' must be a bool")
             cases.append(
                 Case(
                     id=raw["id"],
@@ -233,15 +256,15 @@ def load_cases(path: Path) -> list[Case]:
                     messages=_as_messages_tuple(raw["messages"], where=where),
                     reply_to=reply_to,
                     expect=_as_text_tuple(
-                        raw.get("expect") or (), key="expect", where=where
+                        expect_raw, key="expect", where=where
                     ),
                     forbid=_as_text_tuple(
-                        raw.get("forbid") or (), key="forbid", where=where
+                        forbid_raw, key="forbid", where=where
                     ),
                     min_chars=raw.get("min_chars"),
                     max_chars=raw.get("max_chars"),
-                    source=raw.get("source") or "",
-                    flaky=bool(raw.get("flaky", False)),
+                    source=source,
+                    flaky=raw.get("flaky", False),
                     allow_empty=raw.get("allow_empty", False),
                     setup=setup,
                     command=command,
@@ -378,12 +401,19 @@ def validate_cases(cases: list[Case]) -> list[str]:
 
         if not isinstance(case.allow_empty, bool):
             errors.append(f"case {case_id}: allow_empty must be a bool")
+        if not isinstance(case.flaky, bool):
+            errors.append(f"case {case_id}: flaky must be a bool")
 
         if case.command is not None and (
             not isinstance(case.command, str) or not case.command.strip()
         ):
             errors.append(
                 f"case {case_id}: command must be a non-empty string when present"
+            )
+        elif isinstance(case.command, str) and case.command not in VALID_COMMANDS:
+            errors.append(
+                f"case {case_id}: command {case.command!r} is not one of "
+                f"{', '.join(sorted(VALID_COMMANDS))}"
             )
 
         if not isinstance(case.command_e2e, bool):

@@ -105,19 +105,33 @@ class HistoryMixin:
         question_id: int,
         bot_id: int,
         text: str,
-    ) -> None:
+    ) -> bool:
         if not message_ids:
-            return
+            return False
         # Follow-up replies can target any part of a burst. Store its text once.
-        with self.connection as conn:
-            conn.executemany(
-                "INSERT INTO messages (chat_id, message_id, reply_to_id, user_id, user_name, role, content, scoped_answer) "
-                "VALUES (?, ?, ?, ?, 'Саня Пониёб', 'assistant', ?, 1)",
-                (
-                    (chat_id, mid, question_id, bot_id, text if i == 0 else "")
-                    for i, mid in enumerate(message_ids)
-                ),
-            )
+        try:
+            with self.connection as conn:
+                for i, mid in enumerate(message_ids):
+                    content = text if i == 0 else ""
+                    if mid and int(mid) > 0:
+                        conn.execute(
+                            "INSERT INTO messages (chat_id, message_id, reply_to_id, user_id, user_name, role, content, scoped_answer) "
+                            "SELECT ?, ?, ?, ?, 'Саня Пониёб', 'assistant', ?, 1 "
+                            "WHERE NOT EXISTS ("
+                            "SELECT 1 FROM messages WHERE chat_id = ? AND message_id = ? AND role = 'assistant'"
+                            ")",
+                            (chat_id, mid, question_id, bot_id, content, chat_id, mid),
+                        )
+                    else:
+                        conn.execute(
+                            "INSERT INTO messages (chat_id, message_id, reply_to_id, user_id, user_name, role, content, scoped_answer) "
+                            "VALUES (?, ?, ?, ?, 'Саня Пониёб', 'assistant', ?, 1)",
+                            (chat_id, mid, question_id, bot_id, content),
+                        )
+            return True
+        except Exception as e:
+            logger.error(f"Ошибка сохранения ответа в SQLite: {e}")
+            return False
 
     def get_answer_question(self, chat_id: int, answer_id: int) -> sqlite3.Row | None:
         return self.connection.execute(

@@ -1,3 +1,4 @@
+import json
 import sqlite3
 import tempfile
 import unittest
@@ -283,6 +284,37 @@ class RepositoryRegressions(unittest.TestCase):
         self.assertEqual(self.repo.get_member_roster(-100)["members"], [])
         self.assertIsNone(self.repo.get_draw_access(-100, 7))
 
+    def test_draw_access_lists_pending_before_allowed(self):
+        self.repo.request_draw_access(-100, 2, "a" * 22)
+        self.repo.decide_draw_access("a" * 22, "allow")
+        self.repo.request_draw_access(-100, 3, "b" * 22)
+        rows = self.repo.list_active_draw_access(0, 10)
+        self.assertEqual([row["state"] for row in rows], ["pending", "allowed"])
+        with self.assertRaises(ValueError):
+            self.repo.decide_draw_access("b" * 22, "typo")
+
+    def test_save_chat_answer_is_idempotent_on_replay(self):
+        self.repo.save_message(-100, 1, None, 7, "user", "user", "привет")
+        self.assertTrue(self.repo.save_chat_answer(-100, [10, 11], 1, 99, "ответ"))
+        self.assertTrue(self.repo.save_chat_answer(-100, [10, 11], 1, 99, "ответ"))
+        rows = self.conn.execute(
+            "SELECT message_id FROM messages WHERE chat_id = -100 AND role = 'assistant' "
+            "ORDER BY message_id"
+        ).fetchall()
+        self.assertEqual([row[0] for row in rows], [10, 11])
+
+    def test_schema_migration_replaces_unknown_reply_mode(self):
+        conn = sqlite3.connect(":memory:")
+        conn.row_factory = sqlite3.Row
+        conn.execute("CREATE TABLE chat_reply_modes (chat_id INTEGER PRIMARY KEY, mode TEXT)")
+        conn.execute("INSERT INTO chat_reply_modes VALUES (-100, 'weird')")
+        initialize(conn)
+        mode = conn.execute(
+            "SELECT mode FROM chat_reply_modes WHERE chat_id = -100"
+        ).fetchone()[0]
+        self.assertEqual(mode, "normal")
+        conn.close()
+
 
 class ServiceRegressions(unittest.IsolatedAsyncioTestCase):
     async def test_booru_confirmation_restores_token_if_enqueue_fails(self):
@@ -331,6 +363,181 @@ class ServiceRegressions(unittest.IsolatedAsyncioTestCase):
                     _collect, 7, -100, "расскажи про шахматы", False, lore_level=-5
                 )
                 self.assertIsInstance(notes, list)
+
+
+class EvalScriptRegressions(unittest.TestCase):
+    def test_cli_errors_are_controlled_and_think_policy_wins(self):
+        from scripts.eval import cli
+
+        with tempfile.TemporaryDirectory() as root:
+            root_path = Path(root)
+            self.assertEqual(
+                cli.main(["validate", "--cases", str(root_path / "missing.jsonl")]),
+                1,
+            )
+            bad = root_path / "bad.json"
+            bad.write_text("{oops", encoding="utf-8")
+            self.assertEqual(
+                cli.main(
+                    [
+                        "compare",
+                        "--baseline",
+                        str(bad),
+                        "--candidate",
+                        str(bad),
+                    ]
+                ),
+                1,
+            )
+            cases = root_path / "cases.jsonl"
+            cases.write_text(
+                json.dumps(
+                    {
+                        "id": "a",
+                        "mode": "chat",
+                        "chat_type": "private",
+                        "messages": ["привет"],
+                    }
+                )
+                + "\n",
+                encoding="utf-8",
+            )
+            seen = {}
+
+            async def fake_run(case_list, config, **kwargs):
+                seen["config"] = config
+                return {
+                    "manifest": {"model": config.model},
+                    "cases": [],
+                    "summary": {
+                        "total": 1,
+                        "evaluated": 1,
+                        "coverage": 1.0,
+                        "passed": 1,
+                        "quality": 1.0,
+                        "statuses": {"ok": 1},
+                        "metrics": {},
+                    },
+                }
+
+            with patch("scripts.eval.cli.run_cases", side_effect=fake_run):
+                code = cli.main(
+                    [
+                        "run",
+                        "--cases",
+                        str(cases),
+                        "--think",
+                        "--thinking-policy",
+                        "never",
+                        "--out",
+                        str(root_path / "out.json"),
+                    ]
+                )
+            self.assertEqual(code, 0)
+            self.assertFalse(seen["config"].think)
+            self.assertEqual(seen["config"].thinking_policy, "never")
+            with self.assertRaises(SystemExit):
+                cli.main(
+                    [
+                        "run",
+                        "--cases",
+                        str(cases),
+                        "--limit",
+                        "0",
+                        "--out",
+                        str(root_path / "out.json"),
+                    ]
+                )
+
+    def test_dataset_strict_types_and_coverage_unknown_taxonomy(self):
+        from scripts.eval.coverage import coverage_gaps
+        from scripts.eval.dataset import Case, load_cases
+
+        with tempfile.TemporaryDirectory() as root:
+            path = Path(root) / "cases.jsonl"
+            base = {
+                "id": "a",
+                "mode": "chat",
+                "chat_type": "private",
+                "messages": ["привет"],
+            }
+            for patch in (
+                {"setup": []},
+                {"expect": 0},
+                {"flaky": "yes"},
+                {"source": 0},
+            ):
+                path.write_text(
+                    json.dumps({**base, **patch}) + "\n", encoding="utf-8"
+                )
+                with self.subTest(patch=patch), self.assertRaises(ValueError):
+                    load_cases(path)
+        case = Case(
+            id="weird",
+            mode="voice",
+            chat_type="private",
+            messages=("привет",),
+        )
+        self.assertIn("- неизвестный mode: voice", coverage_gaps([case]))
+
+    def test_runner_command_e2e_surfaces_worker_exception(self):
+        import asyncio
+        from types import SimpleNamespace
+
+        from scripts.eval import runner
+
+        case = SimpleNamespace(
+            id="e2e",
+            mode="chat",
+            chat_type="private",
+            messages=("/s RTX 3070",),
+            command="search",
+            command_e2e=True,
+            setup={},
+            expect=(),
+            forbid=(),
+            min_chars=None,
+            max_chars=None,
+            allow_empty=False,
+            flaky=False,
+        )
+        llm = SimpleNamespace(
+            model="m",
+            calls=[],
+            generate=AsyncMock(),
+        )
+        with patch(
+            "scripts.eval.runner.process_chat_message",
+            AsyncMock(side_effect=RuntimeError("pipeline boom")),
+        ):
+            result = asyncio.run(
+                runner.run_case(case, runner.RunConfig(timeout=1.0), 42, llm=llm)
+            )
+        self.assertEqual(result["status"], "error")
+        self.assertIn("pipeline boom", result["error"])
+
+    def test_train_dpo_skips_identical_chosen_and_rejected(self):
+        from scripts.finetune.train_dpo import load_pairs
+
+        with tempfile.TemporaryDirectory() as root:
+            path = Path(root) / "pairs.jsonl"
+            path.write_text(
+                "\n".join(
+                    [
+                        json.dumps(
+                            {"prompt": "p", "chosen": "same", "rejected": "same"}
+                        ),
+                        json.dumps(
+                            {"prompt": "p", "chosen": "good", "rejected": "bad"}
+                        ),
+                    ]
+                )
+                + "\n",
+                encoding="utf-8",
+            )
+            pairs = load_pairs(path)
+        self.assertEqual(len(pairs), 1)
+        self.assertEqual(pairs[0]["chosen"], "good")
 
 
 class ScriptRegressions(unittest.TestCase):

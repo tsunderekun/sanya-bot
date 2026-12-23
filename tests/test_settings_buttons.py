@@ -94,7 +94,8 @@ class SettingsButtonsTests(unittest.IsolatedAsyncioTestCase):
                 self.assertIn("участник 47", edit.await_args.args[0])
                 query.data = f"draw-access:allow:{token}"
                 await decide_group_draw(query, db)
-                self.assertIn("Разрешён", edit.await_args.args[0])
+                self.assertIn("участник 47", edit.await_args.args[0])
+                self.assertIn("Заявка", edit.await_args.args[0])
                 query.data = f"draw-access:revoke:{token}"
                 await decide_group_draw(query, db)
                 self.assertNotIn("участник 42", edit.await_args.args[0])

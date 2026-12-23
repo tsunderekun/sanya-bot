@@ -27,7 +27,7 @@ def kent_name(profile, target):
 
 def page_slice(rows, page):
     last = max(0, (len(rows) - 1) // PAGE_SIZE)
-    page = min(page, last)
+    page = max(0, min(page, last))
     return rows[page * PAGE_SIZE : (page + 1) * PAGE_SIZE], page, last
 
 
@@ -56,7 +56,9 @@ async def kent_list(db, page):
     return text, panel_keyboard(rows)
 
 
-async def facts_view(db, chat, actor, target, page=0, *, picking=False, name=None):
+async def facts_view(
+    db, chat, actor, target, page=0, *, picking=False, name=None, is_admin=None
+):
     if target:
         facts = await db.run(Repository.get_kent_fact_entries, target)
         if not name:
@@ -87,15 +89,20 @@ async def facts_view(db, chat, actor, target, page=0, *, picking=False, name=Non
     add_navigation(rows, "delete" if picking else "view", target, page, last)
     if picking:
         rows.append([control("Отмена", "view", target, page)])
-    elif await check_is_admin(chat, actor):
-        actions = [control("Добавить факт", "add", target)]
-        if facts:
-            actions.append(control("Удалить факт", "delete", target, page))
-        rows.append(actions)
-        if facts:
-            rows.append([control("Удалить всё", "wipe", target)])
-        if target in INITIAL_KENTS_PROFILES and not facts:
-            rows.append([control("Восстановить базовый лор", "restore", target)])
+    else:
+        if is_admin is None:
+            is_admin = await check_is_admin(chat, actor)
+        if is_admin:
+            actions = [control("Добавить факт", "add", target)]
+            if facts:
+                actions.append(control("Удалить факт", "delete", target, page))
+            rows.append(actions)
+            if facts:
+                rows.append([control("Удалить всё", "wipe", target)])
+            if target in INITIAL_KENTS_PROFILES and not facts:
+                rows.append(
+                    [control("Восстановить базовый лор", "restore", target)]
+                )
     if target:
         rows.append([control("К списку кентов", "list", 0)])
     return "\n".join(lines), panel_keyboard(rows)
@@ -151,7 +158,9 @@ async def save_lore_panel_reply(message, db):
     if not await check_is_admin(message.chat, actor):
         await message.reply("Менять лор могут только админы.")
         return
-    content = (message.text or "").strip()
+    content = (
+        message.text or getattr(message, "caption", None) or ""
+    ).strip()
     if not content or content.startswith("/"):
         await message.reply("Нужен факт обычным текстом. Ответь на подсказку ещё раз.")
         return
@@ -173,14 +182,21 @@ async def save_lore_panel_reply(message, db):
     try:
         await parent.delete()
     except TelegramAPIError:
-        pass
+        try:
+            await parent.edit_text(
+                "Подсказка закрыта.",
+                reply_markup=None,
+                parse_mode=None,
+            )
+        except TelegramAPIError:
+            pass
     await message.reply(f"Добавил факт №{saved}.")
 
 
 async def lore_panel_button(query, db: Database):
     msg = query.message
     match = re.fullmatch(
-        r"([a-z]+):([0-9]{1,19}):([0-9]{1,19})", (query.data or "").removeprefix(PREFIX)
+        r"([a-z]+):([0-9]{1,16}):([0-9]{1,19})", (query.data or "").removeprefix(PREFIX)
     )
     if not isinstance(msg, types.Message) or not match:
         await query.answer("Открой меню заново.")
@@ -205,6 +221,7 @@ async def lore_panel_button(query, db: Database):
         await query.answer("Кнопка устарела.")
         return
     actor = query.from_user.id
+    is_admin = await check_is_admin(msg.chat, actor)
     if action in {
         "add",
         "delete",
@@ -213,7 +230,7 @@ async def lore_panel_button(query, db: Database):
         "restore",
         "wipe",
         "wipeconfirm",
-    } and not await check_is_admin(msg.chat, actor):
+    } and not is_admin:
         await query.answer("Менять лор могут только админы.", show_alert=True)
         return
     if action == "wipe":
@@ -225,7 +242,9 @@ async def lore_panel_button(query, db: Database):
         facts = await db.run(getter, target or msg.chat.id)
         if not facts:
             await query.answer("Удалять нечего.")
-            await edit_panel(msg, *await facts_view(db, msg.chat, actor, target))
+            await edit_panel(
+                msg, *await facts_view(db, msg.chat, actor, target, is_admin=is_admin)
+            )
             return
         scope = (
             "Удалить все факты из досье этого кента? Досье общее для всех чатов."
@@ -249,16 +268,29 @@ async def lore_panel_button(query, db: Database):
         remover = Repository.clear_kent_facts if target else Repository.clear_chat_lore
         deleted = await db.run(remover, target or msg.chat.id, value)
         await query.answer(f"Удалено записей: {deleted}.")
-        await edit_panel(msg, *await facts_view(db, msg.chat, actor, target))
+        await edit_panel(
+            msg, *await facts_view(db, msg.chat, actor, target, is_admin=is_admin)
+        )
         return
     if action == "restore":
-        restored = target in INITIAL_KENTS_PROFILES and await db.run(
-            Repository.restore_single_kent, target
+        existing = await db.run(Repository.get_kent_fact_entries, target) if target else []
+        restored = (
+            target in INITIAL_KENTS_PROFILES
+            and not existing
+            and await db.run(Repository.restore_single_kent, target)
         )
         await query.answer(
-            "Базовый лор восстановлен." if restored else "Не удалось восстановить лор."
+            "Базовый лор восстановлен."
+            if restored
+            else (
+                "У кента уже есть факты."
+                if existing
+                else "Не удалось восстановить лор."
+            )
         )
-        await edit_panel(msg, *await facts_view(db, msg.chat, actor, target))
+        await edit_panel(
+            msg, *await facts_view(db, msg.chat, actor, target, is_admin=is_admin)
+        )
         return
     if action == "add":
         await query.answer()
@@ -280,7 +312,9 @@ async def lore_panel_button(query, db: Database):
         )
         if index is None:
             await query.answer("Этого факта больше нет.", show_alert=True)
-            await edit_panel(msg, *await facts_view(db, msg.chat, actor, target))
+            await edit_panel(
+                msg, *await facts_view(db, msg.chat, actor, target, is_admin=is_admin)
+            )
             return
         page = index // PAGE_SIZE
         content = entries[index]["content"]
@@ -292,7 +326,12 @@ async def lore_panel_button(query, db: Database):
             )
             deleted = await db.run(remover, [value], target or msg.chat.id)
             await query.answer("Факт удалён." if deleted else "Факт не удалён.")
-            await edit_panel(msg, *await facts_view(db, msg.chat, actor, target, page))
+            await edit_panel(
+                msg,
+                *await facts_view(
+                    db, msg.chat, actor, target, page, is_admin=is_admin
+                ),
+            )
             return
         if action == "pick":
             heading = f"Удалить факт №{value}?"
@@ -319,6 +358,12 @@ async def lore_panel_button(query, db: Database):
         view = await kent_list(db, value)
     else:
         view = await facts_view(
-            db, msg.chat, actor, target, value, picking=action == "delete"
+            db,
+            msg.chat,
+            actor,
+            target,
+            value,
+            picking=action == "delete",
+            is_admin=is_admin,
         )
     await edit_panel(msg, *view)

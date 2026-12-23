@@ -43,7 +43,35 @@ def _parse_seeds(value: str) -> tuple[int, ...]:
             raise argparse.ArgumentTypeError(f"bad seed: {part!r}") from exc
     if not seeds:
         raise argparse.ArgumentTypeError("at least one seed is required")
-    return tuple(seeds)
+    return tuple(dict.fromkeys(seeds))
+
+
+def _positive_int(value: str) -> int:
+    number = int(value)
+    if number < 1:
+        raise argparse.ArgumentTypeError("must be >= 1")
+    return number
+
+
+def _positive_float(value: str) -> float:
+    number = float(value)
+    if number <= 0:
+        raise argparse.ArgumentTypeError("must be > 0")
+    return number
+
+
+def _non_negative_float(value: str) -> float:
+    number = float(value)
+    if number < 0:
+        raise argparse.ArgumentTypeError("must be >= 0")
+    return number
+
+
+def _unit_float(value: str) -> float:
+    number = float(value)
+    if not 0.0 <= number <= 1.0:
+        raise argparse.ArgumentTypeError("must be between 0 and 1")
+    return number
 
 
 def _load(path: Path) -> list[Case]:
@@ -98,7 +126,11 @@ def cmd_coverage(args: argparse.Namespace) -> int:
         return 1
     markdown = build_coverage(cases)
     if args.out:
-        _write_text(Path(args.out), markdown)
+        try:
+            _write_text(Path(args.out), markdown)
+        except OSError as exc:
+            print(f"error: cannot write {args.out}: {exc}", file=sys.stderr)
+            return 1
     if args.print:
         print(markdown)
     if args.fail_on_gaps:
@@ -116,24 +148,35 @@ def cmd_coverage(args: argparse.Namespace) -> int:
 
 def cmd_validate(args: argparse.Namespace) -> int:
     path = _cases_path(args.cases)
-    cases = _load(path)
+    try:
+        cases = _load(path)
+    except (OSError, ValueError) as exc:
+        print(f"error: cannot load {path}: {exc}", file=sys.stderr)
+        return 1
     print(f"OK: {len(cases)} cases in {path}")
     return 0
 
 
 def cmd_run(args: argparse.Namespace) -> int:
     cases_path = _cases_path(args.cases)
-    cases = _select(_load(cases_path), args.case_ids, args.limit)
+    try:
+        cases = _select(_load(cases_path), args.case_ids, args.limit)
+    except (OSError, ValueError) as exc:
+        print(f"error: cannot load {cases_path}: {exc}", file=sys.stderr)
+        return 1
     out = Path(args.out)
     markdown_out = Path(args.markdown_out) if args.markdown_out else out.with_suffix(".md")
-    thinking_policy = args.thinking_policy
-    if thinking_policy is None:
+    if args.thinking_policy is not None:
+        thinking_policy = args.thinking_policy
+        effective_think = thinking_policy in ("always", "auto")
+    else:
         thinking_policy = "always" if args.think else "never"
+        effective_think = args.think
     config = RunConfig(
         model=args.model,
         base_url=args.base_url,
         seeds=args.seeds,
-        think=args.think or thinking_policy in ("always", "auto"),
+        think=effective_think,
         thinking_policy=thinking_policy,
         timeout=args.timeout,
         temperature=args.temperature,
@@ -155,17 +198,25 @@ def cmd_run(args: argparse.Namespace) -> int:
             flush=True,
         )
 
-    report = asyncio.run(
-        run_cases(
-            cases,
-            config,
-            dataset_path=cases_path,
-            on_result=progress,
+    try:
+        report = asyncio.run(
+            run_cases(
+                cases,
+                config,
+                dataset_path=cases_path,
+                on_result=progress,
+            )
         )
-    )
-    _write_json(out, report)
+    except Exception as exc:
+        print(f"error: eval run failed: {type(exc).__name__}: {exc}", file=sys.stderr)
+        return 1
     markdown = render_markdown(report)
-    _write_text(markdown_out, markdown)
+    try:
+        _write_json(out, report)
+        _write_text(markdown_out, markdown)
+    except OSError as exc:
+        print(f"error: cannot write report: {exc}", file=sys.stderr)
+        return 1
     if args.print:
         print(markdown)
 
@@ -213,20 +264,32 @@ def cmd_run(args: argparse.Namespace) -> int:
 
 
 def cmd_compare(args: argparse.Namespace) -> int:
-    baseline = json.loads(Path(args.baseline).read_text(encoding="utf-8"))
-    candidate = json.loads(Path(args.candidate).read_text(encoding="utf-8"))
-    comparison = compare_reports(
-        baseline, candidate, allow_model_change=args.allow_model_change
-    )
+    try:
+        baseline = json.loads(Path(args.baseline).read_text(encoding="utf-8"))
+        candidate = json.loads(Path(args.candidate).read_text(encoding="utf-8"))
+    except (OSError, UnicodeDecodeError, json.JSONDecodeError) as exc:
+        print(f"error: cannot load report: {exc}", file=sys.stderr)
+        return 1
+    try:
+        comparison = compare_reports(
+            baseline, candidate, allow_model_change=args.allow_model_change
+        )
+    except ValueError as exc:
+        print(f"error: {exc}", file=sys.stderr)
+        return 1
     out = Path(args.out) if args.out else Path(args.candidate).with_suffix(".compare.json")
     markdown_out = (
         Path(args.markdown_out)
         if args.markdown_out
         else out.with_suffix(".md")
     )
-    _write_json(out, comparison)
     markdown = compare_markdown(comparison)
-    _write_text(markdown_out, markdown)
+    try:
+        _write_json(out, comparison)
+        _write_text(markdown_out, markdown)
+    except OSError as exc:
+        print(f"error: cannot write comparison: {exc}", file=sys.stderr)
+        return 1
     print(markdown)
     print(f"comparison: {out}")
     print(f"markdown: {markdown_out}")
@@ -285,14 +348,14 @@ def build_parser() -> argparse.ArgumentParser:
         help="always: think even in chat; auto: think only for DETAIL/CODE; "
         "never: no thinking. Overrides --think when set.",
     )
-    run.add_argument("--timeout", type=float, default=180.0)
-    run.add_argument("--temperature", type=float, default=None)
-    run.add_argument("--top-p", dest="top_p", type=float, default=None)
-    run.add_argument("--top-k", dest="top_k", type=int, default=None)
-    run.add_argument("--case-id", dest="case_ids", action="append", default=[])
-    run.add_argument("--limit", type=int, default=None)
-    run.add_argument("--min-quality", type=float, default=0.0)
-    run.add_argument("--min-coverage", type=float, default=0.0)
+    run.add_argument("--timeout", type=_positive_float, default=180.0)
+    run.add_argument("--temperature", type=_non_negative_float, default=None)
+    run.add_argument("--top-p", dest="top_p", type=_unit_float, default=None)
+    run.add_argument("--top-k", dest="top_k", type=_positive_int, default=None)
+    run.add_argument("--case-id", dest="case_ids", action="append", default=None)
+    run.add_argument("--limit", type=_positive_int, default=None)
+    run.add_argument("--min-quality", type=_unit_float, default=0.0)
+    run.add_argument("--min-coverage", type=_unit_float, default=0.0)
     run.add_argument("--print", action="store_true", help="print the markdown report")
     run.set_defaults(func=cmd_run)
 

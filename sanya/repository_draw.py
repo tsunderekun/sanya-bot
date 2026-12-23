@@ -17,7 +17,8 @@ class DrawMixin:
         return self.connection.execute(
             "SELECT chat_id, user_id, token, state FROM image_generation_access "
             "WHERE state IN ('pending', 'allowed') "
-            "ORDER BY state, chat_id, user_id LIMIT ? OFFSET ?",
+            "ORDER BY CASE state WHEN 'pending' THEN 0 ELSE 1 END, "
+            "chat_id, user_id LIMIT ? OFFSET ?",
             (limit, offset),
         ).fetchall()
 
@@ -36,11 +37,14 @@ class DrawMixin:
             )
 
     def decide_draw_access(self, token: str, action: str):
-        before, after = {
-            "allow": ("pending", "allowed"),
-            "deny": ("pending", "denied"),
-            "revoke": ("allowed", "revoked"),
-        }[action]
+        try:
+            before, after = {
+                "allow": ("pending", "allowed"),
+                "deny": ("pending", "denied"),
+                "revoke": ("allowed", "revoked"),
+            }[action]
+        except KeyError:
+            raise ValueError("Invalid draw access action") from None
         with self.connection as conn:
             return conn.execute(
                 "UPDATE image_generation_access SET state=? WHERE token=? AND state=? "

@@ -200,7 +200,7 @@ def filter_records(
     records: list[dict[str, object]], options: FilterOptions
 ) -> tuple[list[dict[str, object]], FilterStats]:
     stats = FilterStats(input_rows=len(records))
-    seen: set[tuple[str, str]] = set()
+    seen: set[tuple[str, ...]] = set()
     sanya_kept: list[dict[str, object]] = []
     instructions: list[dict[str, object]] = []
 

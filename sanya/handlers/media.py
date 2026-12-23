@@ -53,10 +53,15 @@ async def cmd_pic(message: types.Message, requests: RequestQueue, db=None):
 
 
 async def cmd_draw(message: types.Message, image_generation: ImageGeneration | None = None, db=None):
-    if message.chat.type not in (ChatType.PRIVATE, *GROUPS) or message.from_user is None:
+    if (
+        message.chat.type not in (ChatType.PRIVATE, *GROUPS)
+        or message.from_user is None
+        or getattr(message, "sender_chat", None)
+        or getattr(message.from_user, "is_bot", False)
+    ):
         return
     in_group = message.chat.type in GROUPS
-    if in_group and (db is None or message.sender_chat or message.from_user.is_bot):
+    if in_group and db is None:
         return
     if image_generation is None:
         await message.reply("Генерация картинок пока выключена.")

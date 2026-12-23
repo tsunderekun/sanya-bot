@@ -96,6 +96,7 @@ class ImageGeneration:
         if self._task is not None:
             self._task.cancel()
             await asyncio.gather(self._task, return_exceptions=True)
+            self._task = None
 
     async def _has_access(self, message: types.Message) -> bool:
         if message.chat.type == ChatType.PRIVATE:
@@ -148,4 +149,8 @@ class ImageGeneration:
                 await message.reply_photo(types.BufferedInputFile(image, filename="sanya-flux.jpg"))
         except Exception as exc:
             # Do not emit exception text: it can contain an API request or chat data.
-            log.warning("Image job failed: %s", type(exc).__name__)
+            log.warning(
+                "Image job failed chat_id=%s error=%s",
+                getattr(message.chat, "id", 0),
+                type(exc).__name__,
+            )

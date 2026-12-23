@@ -81,9 +81,12 @@ def _is_run_report(report: Any) -> bool:
 def _load(path: Path) -> dict | None:
     try:
         payload = json.loads(path.read_text(encoding="utf-8"))
-    except (OSError, UnicodeDecodeError, json.JSONDecodeError):
+    except (OSError, UnicodeDecodeError, json.JSONDecodeError) as exc:
+        print(f"warning: skipping {path.name}: {type(exc).__name__}", file=sys.stderr)
         return None
-    return payload if _is_run_report(payload) else None
+    if not _is_run_report(payload):
+        return None
+    return payload
 
 
 def _row(path: Path, report: dict) -> dict:
@@ -170,8 +173,12 @@ def main(argv: Sequence[str] | None = None) -> int:
 
     markdown = build_index(directory)
     out = Path(args.out) if args.out else directory / "INDEX.md"
-    out.parent.mkdir(parents=True, exist_ok=True)
-    out.write_text(markdown, encoding="utf-8")
+    try:
+        out.parent.mkdir(parents=True, exist_ok=True)
+        out.write_text(markdown, encoding="utf-8")
+    except OSError as exc:
+        print(f"error: cannot write {out}: {exc}", file=sys.stderr)
+        return 1
     if args.print:
         print(markdown, end="")
     print(f"index: {out}")

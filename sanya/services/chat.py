@@ -166,7 +166,10 @@ from .voice import (
 
 
 def automatic_sticker(level: int | None, default: float) -> bool:
-    chance = default if level is None else (0.0, 0.1, 0.25, 0.5)[level]
+    chances = (0.0, 0.1, 0.25, 0.5)
+    if level not in range(len(chances)):
+        level = None
+    chance = default if level is None else chances[level]
     return random.random() < chance
 
 
@@ -415,6 +418,16 @@ async def process_chat_message(
                     result = await generate_help(
                         llm, question, kind, previous, safe=safe
                     )
+                except Exception as exc:
+                    logging.warning(
+                        "Ошибка генерации справки: %s", type(exc).__name__
+                    )
+                    if active():
+                        await message.reply(
+                            "Не получилось ответить своими словами. "
+                            "Список команд и разделов есть в /help."
+                        )
+                    return
                 finally:
                     stop.set()
                     typing.cancel()

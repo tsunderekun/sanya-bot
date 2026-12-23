@@ -47,6 +47,14 @@ def _matrix_gaps(cases: list[Case]) -> list[str]:
         for chat_type in CHAT_TYPE_ORDER:
             if matrix.get((mode, chat_type), 0) == 0:
                 gaps.append(f"- нет кейсов: {mode} × {chat_type}")
+    unknown_modes = sorted({case.mode for case in cases} - set(MODE_ORDER))
+    unknown_chat_types = sorted(
+        {case.chat_type for case in cases} - set(CHAT_TYPE_ORDER)
+    )
+    for mode in unknown_modes:
+        gaps.append(f"- неизвестный mode: {mode}")
+    for chat_type in unknown_chat_types:
+        gaps.append(f"- неизвестный chat_type: {chat_type}")
     return gaps
 
 

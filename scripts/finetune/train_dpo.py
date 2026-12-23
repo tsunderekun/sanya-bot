@@ -59,7 +59,7 @@ def load_pairs(path: Path) -> list[dict[str, str]]:
         prompt = str(row.get("prompt") or "").strip()
         chosen = str(row.get("chosen") or "").strip()
         rejected = str(row.get("rejected") or "").strip()
-        if not prompt or not chosen or not rejected:
+        if not prompt or not chosen or not rejected or chosen == rejected:
             continue
         pairs.append(
             {"prompt": prompt, "chosen": chosen, "rejected": rejected}

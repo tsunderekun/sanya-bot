@@ -180,6 +180,10 @@ class Fact:
 def _message_parts(message) -> tuple[str, str]:
     if isinstance(message, Mapping):
         role, content = message.get("role"), message.get("content")
+    elif hasattr(message, "keys"):
+        keys = set(message.keys())
+        role = message["role"] if "role" in keys else None
+        content = message["content"] if "content" in keys else None
     elif isinstance(message, (tuple, list)) and len(message) >= 2:
         role, content = message[0], message[1]
     else:

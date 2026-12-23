@@ -143,6 +143,7 @@ async def sync_sticker_packs(bot: Bot, db: Database):
                 is_default=True,
                 stickers=stk_items,
             ):
+                logging.warning("Не удалось сохранить стикерпак %s", pack_name)
                 continue
             logging.info(
                 f"[*] Закэширован базовый стикерпак '{pack_name}' ({len(stk_items)} стикеров)"

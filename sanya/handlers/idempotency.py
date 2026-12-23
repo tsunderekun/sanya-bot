@@ -43,7 +43,16 @@ class IdempotencyMiddleware(BaseMiddleware):
         try:
             result = await handler(event, data)
         except BaseException:
-            await db.run(Repository.unmark_message_processed, chat_id, message_id)
+            try:
+                await db.run(
+                    Repository.unmark_message_processed, chat_id, message_id
+                )
+            except Exception:
+                log.exception(
+                    "Не удалось снять отметку сообщения chat_id=%s message_id=%s",
+                    chat_id,
+                    message_id,
+                )
             raise
         try:
             requests = data.get("requests")
