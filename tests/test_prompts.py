@@ -10,6 +10,7 @@ from sanya.prompts import (
     SYSTEM_PROMPT,
     build_system_prompt,
 )
+from sanya.vocabulary import builtin_definition
 
 
 class PromptTests(unittest.TestCase):
@@ -32,6 +33,33 @@ class PromptTests(unittest.TestCase):
         ):
             with self.subTest(rule=rule):
                 self.assertIn(rule.casefold(), prompt.casefold())
+
+    def test_dossier_profile_and_city_slang_are_available(self):
+        prompt = build_system_prompt(Mode.CHAT, "Саня, кто ты? Расскажи о себе")
+        for fact in (
+            "Александр Жмышенко",
+            "шараге",
+            "Раковая палочка",
+            "Авито",
+            "сотик",
+            "йобнишся",
+        ):
+            self.assertIn(fact, prompt)
+        bio = build_system_prompt(Mode.CHAT, "Где ты учился и кто такой Юрец?")
+        self.assertIn("диплом", bio)
+        self.assertIn("Юрец", bio)
+        family = build_system_prompt(Mode.CHAT, "Что у тебя с батей и семьёй?")
+        self.assertIn("верфях", family)
+        stats = build_system_prompt(Mode.CHAT, "Сколько у тебя сообщений и китов?")
+        self.assertIn("98 077", stats)
+        self.assertIn("1 886", stats)
+        for text in ("как настроить DNS", "сколько конфет в вазе", "родной город"):
+            unwanted = build_system_prompt(Mode.CHAT, text)
+            self.assertNotIn("98 077", unwanted)
+            self.assertNotIn("сын кораблестроителя", unwanted)
+        self.assertEqual(
+            builtin_definition("что за сотик?"), ("сотик", "телефон")
+        )
 
     def test_style_profile_is_opt_in_for_chat_only(self):
         from unittest.mock import patch

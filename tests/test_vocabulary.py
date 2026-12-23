@@ -56,9 +56,13 @@ class VocabularyTests(unittest.IsolatedAsyncioTestCase):
     def test_builtin_definition_matches_explicit_questions_only(self):
         from sanya.vocabulary import builtin_definition
 
-        self.assertEqual(builtin_definition("что за жодик?"), ("жодик", "HDD"))
+        self.assertEqual(builtin_definition("что за жодик?")[0], "жодик")
+        self.assertIn("HDD", builtin_definition("что за жодик?")[1])
         self.assertEqual(builtin_definition("что значит гальку?")[0], "галька")
         self.assertEqual(builtin_definition("что за антона?")[0], "антон")
+        self.assertEqual(builtin_definition("что за сотик?")[0], "сотик")
+        self.assertEqual(builtin_definition("что за сотик?")[1], "телефон")
+        self.assertEqual(builtin_definition("что за краштест?")[1], "проверка девайса на прочность об пол")
         self.assertIsNone(builtin_definition("что за принтер?"))
         self.assertIsNone(builtin_definition("как настроить dns?"))
         self.assertEqual(builtin_definition("что за слойпер?")[0], "слойпер")
@@ -118,7 +122,10 @@ class VocabularyTests(unittest.IsolatedAsyncioTestCase):
                 patch("sanya.services.chat.keep_typing", AsyncMock()),
             ):
                 await process_chat_message(message, bot, db=db, llm=llm)
-        self.assertEqual(send.await_args.args[3], "жодик — HDD")
+        self.assertEqual(
+            send.await_args.args[3],
+            "жодик — HDD; иногда — неясная деталь или заглушка вместо другой",
+        )
 
     async def test_custom_definition_and_rofl_context(self):
         path = Path(self.enterContext(tempfile.TemporaryDirectory())) / "words.db"
