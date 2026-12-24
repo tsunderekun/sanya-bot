@@ -386,8 +386,12 @@ def _build_directives(ctx: _DirectiveContext) -> tuple[str, bool, bool]:
             system_prompt += " " + SAFE_VOICE
     else:
         if (
-            voice is not None and mode is Mode.DETAIL and lore_allowed
-            and settings.mode == "normal" and settings.voice_chance > 0
+            voice is not None
+            and getattr(voice, "available", True)
+            and mode is Mode.DETAIL
+            and lore_allowed
+            and settings.mode == "normal"
+            and settings.voice_chance > 0
             and not (safe or lore_question or recall or search_query)
         ):
             directives.append(

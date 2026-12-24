@@ -1,8 +1,10 @@
 import asyncio
+import importlib.util
 import io
 import json
 import logging
 import re
+import shutil
 import subprocess
 import wave
 from pathlib import Path
@@ -48,6 +50,19 @@ class PiperVoiceReplies:
         self._model_path = model_path
         self._voice = None
         self._job: asyncio.Task[bytes | None] | None = None
+
+    @property
+    def available(self) -> bool:
+        """True when Piper modules, ffmpeg and the model file are present."""
+        model = Path(self._model_path)
+        if not model.is_file() or not Path(f"{model}.json").is_file():
+            return False
+        if not shutil.which("ffmpeg"):
+            return False
+        return all(
+            importlib.util.find_spec(name) is not None
+            for name in ("piper", "onnxruntime")
+        )
 
     def _load(self):
         import onnxruntime

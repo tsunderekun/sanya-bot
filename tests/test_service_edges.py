@@ -96,6 +96,42 @@ class VoiceEdgeTests(unittest.IsolatedAsyncioTestCase):
         )
         self.assertEqual(detail_voice_text("Итог: 2 * 3 = 6"), "")
 
+    def test_voice_available_requires_model_files_modules_and_ffmpeg(self):
+        with tempfile.TemporaryDirectory() as root:
+            model = Path(root) / "voice.onnx"
+            renderer = PiperVoiceReplies(model)
+            self.assertFalse(renderer.available)
+            model.write_bytes(b"x")
+            Path(f"{model}.json").write_text("{}", encoding="utf-8")
+            with (
+                patch(
+                    "sanya.services.voice.importlib.util.find_spec",
+                    return_value=object(),
+                ),
+                patch(
+                    "sanya.services.voice.shutil.which", return_value="ffmpeg"
+                ),
+            ):
+                self.assertTrue(renderer.available)
+            with (
+                patch(
+                    "sanya.services.voice.importlib.util.find_spec",
+                    return_value=None,
+                ),
+                patch(
+                    "sanya.services.voice.shutil.which", return_value="ffmpeg"
+                ),
+            ):
+                self.assertFalse(renderer.available)
+            with (
+                patch(
+                    "sanya.services.voice.importlib.util.find_spec",
+                    return_value=object(),
+                ),
+                patch("sanya.services.voice.shutil.which", return_value=None),
+            ):
+                self.assertFalse(renderer.available)
+
     async def test_completed_job_clears_reference_and_allows_next_render(self):
         renderer = PiperVoiceReplies(Path("denis.onnx"))
 

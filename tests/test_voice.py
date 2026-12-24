@@ -156,6 +156,27 @@ class VoiceTests(unittest.IsolatedAsyncioTestCase):
                 self.assertEqual(events, expected)
                 self.message.message_id += 3
 
+    async def test_unavailable_voice_skips_synthesis_and_conclusion_directive(self):
+        await self.db.run(Repository.set_chat_voice_chance, 42, 100)
+        self.message.text = "Подробно объясни, стоит ли менять видеокарту?"
+        voice = NS(available=False, render=AsyncMock())
+        llm = NS(generate=AsyncMock(return_value="Сначала измерь FPS"))
+        bot = NS(get_me=AsyncMock(return_value=NS(id=9, username="ponyeb228_bot")))
+        with (
+            patch("sanya.services.chat.classify_intent", return_value=Mode.DETAIL),
+            patch("sanya.services.chat.keep_typing", AsyncMock()),
+            patch(
+                "sanya.services.chat.send_burst_messages",
+                AsyncMock(return_value=[2]),
+            ),
+        ):
+            await process_chat_message(
+                self.message, bot, db=self.db, llm=llm, voice=voice
+            )
+        voice.render.assert_not_awaited()
+        prompt = llm.generate.await_args.kwargs["system_prompt"]
+        self.assertNotIn("«Итог:»", prompt)
+
     def test_detail_voice_extracts_conclusion_without_adding_or_truncating(self):
         conclusion = "Бери, только если цена устраивает"
         self.assertEqual(detail_voice_text(f"| Модель | Цена |\n\n**Итог:** {conclusion}"), conclusion)

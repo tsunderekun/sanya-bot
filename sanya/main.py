@@ -207,6 +207,11 @@ async def main():
         )
         meme_precache = memes.MemePrecache()
         voice = PiperVoiceReplies(Path(PIPER_MODEL_PATH)) if PIPER_MODEL_PATH else None
+        if voice is not None and not voice.available:
+            logging.warning(
+                "Голосовые отключены: нет piper/onnxruntime/ffmpeg или файла модели"
+            )
+            voice = None
         process = partial(process_chat_message, bot=bot, db=db, llm=llm, voice=voice)
         worker = asyncio.create_task(requests.work(process))
         # Восстановленные задания должны встать в очередь до приёма новых.

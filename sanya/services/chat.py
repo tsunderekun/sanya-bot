@@ -789,13 +789,14 @@ async def process_chat_message(
     if not active():
         return
     voice_ids = []
+    voice_ready = voice is not None and getattr(voice, "available", True)
     voice_settings = (
         await db.run(Repository.get_chat_reply_settings, chat_id)
-        if voice is not None and force_gpu_query and not safe and delivered
+        if voice_ready and force_gpu_query and not safe and delivered
         else settings
     )
     if (
-        voice is not None
+        voice_ready
         and (lore_allowed or force_gpu_query)
         and (mode is Mode.CHAT or (mode is Mode.DETAIL and delivered and not lore_question))
         and not (
