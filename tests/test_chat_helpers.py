@@ -13,7 +13,11 @@ from sanya.services.chat import (
     _retry_with_pinned_facts,
     _strip_old_self_facts,
 )
-from sanya.services.render import CHAT_FAILURE_REPLIES, Mode
+from sanya.services.render import (
+    CHAT_FAILURE_REPLIES,
+    PERSONAL_DIAGNOSIS_CHECK,
+    Mode,
+)
 
 
 def _correction(result="ответ", raw="", **overrides):
@@ -250,6 +254,24 @@ class RetryCorrectionTests(unittest.TestCase):
         self.assertIn("без мата и подколов", correction)
         # The real suffix continues past the quoted fragment.
         self.assertTrue(correction.endswith("не повторяй оскорбления."))
+
+    def test_personal_diagnosis_gets_targeted_correction(self):
+        bad = (
+            "Э пелисос ни при чём вообще\n"
+            "Это скорее твой хронический страх быть закинутым обратно в жодик"
+        )
+        self.assertIsNotNone(PERSONAL_DIAGNOSIS_CHECK.search(bad))
+        for innocent in (
+            "Твоя страховка на Авито не работает",
+            "Твой телефон опять разрядился",
+            "Да норм всё, чё надо",
+        ):
+            with self.subTest(innocent=innocent):
+                self.assertIsNone(PERSONAL_DIAGNOSIS_CHECK.search(innocent))
+        correction, deflected = _correction(result=bad)
+        self.assertFalse(deflected)
+        self.assertIn("без перехода на личность", correction)
+        self.assertIn("Не приписывай собеседнику страхи, диагнозы", correction)
 
 
 class FinalizeReplyTests(unittest.TestCase):

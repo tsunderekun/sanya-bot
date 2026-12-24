@@ -50,6 +50,7 @@ from .meme_lore import asks_about_lore
 from .render import (
     CHAT_FAILURE_REPLIES,
     CHAT_FALLBACK,
+    PERSONAL_DIAGNOSIS_CHECK,
     SELF_HUMILIATION_CHECK,
     TYPED_OUTPUT_SCHEMA,
     Mode,
@@ -971,6 +972,11 @@ def _build_retry_correction(
             if code_only
             else "Соблюди формат и закончи ответ целиком."
         )
+    elif mode is Mode.CHAT and PERSONAL_DIAGNOSIS_CHECK.search(result):
+        correction = (
+            "Ответь на шутку коротко и по ситуации, без перехода на личность. "
+            "Не приписывай собеседнику страхи, диагнозы и черты характера."
+        )
     elif fresh_joke and not fresh_topic_reply_is_on_topic(result, is_hint=fresh_hint):
         correction = (
             "Панчлайн не прошёл проверку. Ответь одной короткой репликой по исходной "
@@ -1484,6 +1490,7 @@ async def _generate_reply(
             valid_output(text, mode)
             and not (check_topic and _TOPIC_DEFLECTION.search(text))
             and not (fresh_joke and not fresh_topic_reply_is_on_topic(text, is_hint=fresh_hint))
+            and not (mode is Mode.CHAT and PERSONAL_DIAGNOSIS_CHECK.search(text))
             and (not force_gpu_query or len(text) <= _GPU_REVIEW_LIMIT)
         )
 

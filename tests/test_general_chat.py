@@ -526,6 +526,49 @@ class ChatContextTests(unittest.IsolatedAsyncioTestCase):
                         search.assert_not_awaited()
                         message.message_id += 1
 
+    async def test_rofl_personal_diagnosis_retries_without_attacking_user(self):
+        with tempfile.TemporaryDirectory() as root:
+            async with Database(Path(root) / "rofl-diag.db") as db:
+                await db.run(Repository.set_chat_reply_mode, 1, "rofl")
+                message = SimpleNamespace(
+                    chat=SimpleNamespace(id=1, type="private"),
+                    message_id=2,
+                    from_user=SimpleNamespace(id=42, username="kent"),
+                    text="Э пелисос это ты в штаны кезнул от взрыва",
+                    caption=None,
+                    photo=None,
+                    sticker=None,
+                    reply_to_message=None,
+                )
+                bot = SimpleNamespace(
+                    get_me=AsyncMock(
+                        return_value=SimpleNamespace(id=9, username="ponyeb228_bot")
+                    )
+                )
+                bad = (
+                    "Э пелисос ни при чём вообще\n"
+                    "Это скорее твой хронический страх быть закинутым обратно в жодик"
+                )
+                good = "Сам в штаны кезнул, я тут при чём"
+                llm = SimpleNamespace(
+                    generate=AsyncMock(side_effect=[bad, good])
+                )
+                with (
+                    patch(
+                        "sanya.services.chat.send_burst_messages",
+                        AsyncMock(return_value=[]),
+                    ) as send,
+                    patch("sanya.services.chat.keep_typing", AsyncMock()),
+                    patch("sanya.services.chat.lookup_snippets", AsyncMock()),
+                ):
+                    await process_chat_message(message, bot, db=db, llm=llm)
+                self.assertEqual(llm.generate.await_count, 2)
+                second_prompt = llm.generate.await_args_list[1].kwargs["system_prompt"]
+                self.assertIn(
+                    "Не приписывай собеседнику страхи, диагнозы", second_prompt
+                )
+                self.assertEqual(send.await_args.args[3], good)
+
     async def test_empty_length_reply_retries_without_old_history(self):
         with tempfile.TemporaryDirectory() as root:
             async with Database(Path(root) / "empty.db") as db:

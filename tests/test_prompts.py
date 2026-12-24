@@ -61,6 +61,20 @@ class PromptTests(unittest.TestCase):
             builtin_definition("что за сотик?"), ("сотик", "телефон")
         )
 
+    def test_rofl_counterjab_avoids_personal_fears_and_meme_lecture(self):
+        prompt = build_system_prompt(
+            Mode.CHAT,
+            "Э пелисос это ты в штаны кезнул от взрыва",
+            rofl=True,
+        )
+        for rule in (
+            "Не приписывай собеседнику страхи, диагнозы и черты характера",
+            "На подкол отвечай коротким подколом про ситуацию, без личных страхов и диагнозов",
+            "не объясняй слова и мемы, если прямо не спрашивают",
+        ):
+            with self.subTest(rule=rule):
+                self.assertIn(rule.casefold(), prompt.casefold())
+
     def test_style_profile_is_opt_in_for_chat_only(self):
         from unittest.mock import patch
 
