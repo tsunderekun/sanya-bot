@@ -12,7 +12,7 @@ from unittest.mock import AsyncMock, patch
 
 import httpx
 
-from sanya.config import CHAT_THINK_BUDGET
+from sanya.config import CHAT_THINK_BUDGET, NUM_PREDICT_CHAT
 from sanya.database import Database
 from sanya.intent import may_search as real_may_search
 from sanya.memory import TOKEN_TARGET
@@ -76,7 +76,7 @@ class FakeLLM:
                 "done_reason": "stop",
                 "latency_ms": 1,
                 "seed": 42,
-                "options": {"num_predict": 400},
+                "options": {"num_predict": NUM_PREDICT_CHAT},
             }
         )
         answer = self.responses.pop(0) if self.responses else ""
@@ -206,7 +206,7 @@ class EvalLLMTests(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(answer, "видно")
         self.assertEqual([p["think"] for p in requests], [True, False])
         self.assertEqual(requests[0]["options"]["num_predict"], CHAT_THINK_BUDGET)
-        self.assertEqual(requests[1]["options"]["num_predict"], 400)
+        self.assertEqual(requests[1]["options"]["num_predict"], NUM_PREDICT_CHAT)
         self.assertEqual([p["options"]["seed"] for p in requests], [5, 5])
         self.assertEqual(len(llm.calls), 2)
 

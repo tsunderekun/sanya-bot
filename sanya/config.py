@@ -148,7 +148,7 @@ HISTORY_RETENTION_DAYS = max(0, _int_env("HISTORY_RETENTION_DAYS", 0))
 MAX_QUEUE_SIZE = max(1, _int_env("MAX_QUEUE_SIZE", 20))
 USER_COOLDOWN_SECONDS = max(0.0, _float_env("USER_COOLDOWN_SECONDS", 5.0))
 MAX_PROACTIVE_PER_HOUR = max(0, _int_env("MAX_PROACTIVE_PER_HOUR", 0))
-NUM_PREDICT_CHAT = max(0, _int_env("NUM_PREDICT_CHAT", 400))
+NUM_PREDICT_CHAT = max(0, _int_env("NUM_PREDICT_CHAT", 1024))
 ENABLE_THINKING = _bool_env("ENABLE_THINKING", "true")
 # Эксперимент: блок стилевого профиля конфы в CHAT-промпте (по умолчанию выкл).
 STYLE_PROFILE_ENABLED = _bool_env("STYLE_PROFILE", "0")
