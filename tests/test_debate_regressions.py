@@ -547,16 +547,16 @@ class EvalScriptRegressions(unittest.TestCase):
                 "chat_type": "private",
                 "messages": ["привет"],
             }
-            for patch in (
+            for invalid_field in (
                 {"setup": []},
                 {"expect": 0},
                 {"flaky": "yes"},
                 {"source": 0},
             ):
                 path.write_text(
-                    json.dumps({**base, **patch}) + "\n", encoding="utf-8"
+                    json.dumps({**base, **invalid_field}) + "\n", encoding="utf-8"
                 )
-                with self.subTest(patch=patch), self.assertRaises(ValueError):
+                with self.subTest(patch=invalid_field), self.assertRaises(ValueError):
                     load_cases(path)
         case = Case(
             id="weird",
