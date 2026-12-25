@@ -10,13 +10,11 @@ from .lore import DEFAULT_STICKER_PACKS, INITIAL_KENTS_PROFILES
 from .observations import SELF_FACT_PREFIX, self_fact_prefix
 from .reply_style import DEFAULT_LEVEL, ChatReplySettings, ReplyStyle
 from .repository_chess import ChessMixin
-from .repository_common import AmbiguousUsername, ImageQuota
-from .repository_draw import DrawMixin
+from .repository_common import AmbiguousUsername
 from .repository_facts import FactsMixin
 from .repository_history import HistoryMixin
 from .repository_lore import LoreMixin
 from .repository_media import MediaMixin
-from .repository_members import MembersMixin
 from .repository_queue import QueueMixin
 from .repository_social import SocialMixin
 from .repository_stickers import StickersMixin
@@ -34,7 +32,6 @@ __all__ = [
     "ChatReplySettings",
     "DEFAULT_LEVEL",
     "DEFAULT_STICKER_PACKS",
-    "ImageQuota",
     "INITIAL_KENTS_PROFILES",
     "MAX_CONTEXT_CHARS",
     "MAX_HISTORY",
@@ -59,10 +56,8 @@ class Repository(
     ChessMixin,
     LoreMixin,
     UsersMixin,
-    MembersMixin,
     StickersMixin,
     MediaMixin,
-    DrawMixin,
     SocialMixin,
     FactsMixin,
 ):

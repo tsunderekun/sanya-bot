@@ -1,5 +1,4 @@
 import unittest
-from types import SimpleNamespace
 
 from sanya.reply_style import ChatReplySettings, ReplyStyle
 from sanya.services.announcement_facts import Fact
@@ -46,7 +45,6 @@ def _directive_context(**overrides):
         mode=Mode.CHAT,
         style=ReplyStyle(),
         settings=ChatReplySettings(),
-        voice=None,
         lore_allowed=False,
         lore_question=False,
         lore_requested=False,
@@ -425,22 +423,6 @@ class BuildDirectivesTests(unittest.TestCase):
         self.assertIn("Саня", prompt)
         self.assertFalse(code_only)
         self.assertFalse(rofl)
-
-    def test_detail_voice_conclusion_directive_requires_available_voice(self):
-        settings = ChatReplySettings(mode="normal", voice_chance=100)
-        unavailable = SimpleNamespace(available=False)
-        available = SimpleNamespace(available=True)
-        for voice, expected in ((unavailable, False), (available, True)):
-            with self.subTest(available=expected):
-                prompt, _, _ = _build_directives(
-                    _directive_context(
-                        mode=Mode.DETAIL,
-                        lore_allowed=True,
-                        voice=voice,
-                        settings=settings,
-                    )
-                )
-                self.assertEqual("«Итог:»" in prompt, expected)
 
 
 if __name__ == "__main__":

@@ -47,7 +47,6 @@ class AddressingRegressions(unittest.IsolatedAsyncioTestCase):
             reply_to_message=None,
             photo=None,
             sticker=None,
-            voice=None,
             video=None,
             animation=None,
             document=None,
@@ -165,7 +164,7 @@ class DatabaseRegressions(unittest.IsolatedAsyncioTestCase):
         with tempfile.TemporaryDirectory() as root:
             path = Path(root) / "two.db"
             async with Database(path) as first, Database(path) as second:
-                await first.run(Repository.register_member_sync_chat, -100, "A")
+                await first.run(Repository.set_kent_blocked, -100, 7, True)
                 self.assertEqual(
                     await second.run(Repository.get_chat_reply_mode, -100), "normal"
                 )
@@ -258,40 +257,11 @@ class RepositoryRegressions(unittest.TestCase):
         self.assertEqual(cutoff, 1)
         self.assertEqual(row["status"], "queued")
 
-    def test_chat_members_deduplicate_user_id(self):
-        self.repo.replace_chat_members(
-            -100,
-            [
-                (2, "Аня", "", "", False),
-                (2, "Аня2", "", "", False),
-                (3, "Боря", "", "", False),
-            ],
-        )
-        roster = self.repo.get_member_roster(-100)["members"]
-        self.assertEqual(len(roster), 2)
-        self.assertEqual(
-            next(row["first_name"] for row in roster if row["user_id"] == 2),
-            "Аня2",
-        )
-
     def test_clear_profile_removes_extra_tables(self):
         self.repo.record_auto_fact("user", 7, "self_report:-100:hardware_gpu", "RTX")
         self.repo.set_kent_blocked(-100, 7, True)
-        self.repo.replace_chat_members(-100, [(7, "A", "", "", False)])
-        self.repo.request_draw_access(-100, 7, "a" * 22)
         self.assertEqual(self.repo.clear_user_data(7, delete_profile=True), (0, False))
         self.assertFalse(self.repo.is_kent_blocked(-100, 7))
-        self.assertEqual(self.repo.get_member_roster(-100)["members"], [])
-        self.assertIsNone(self.repo.get_draw_access(-100, 7))
-
-    def test_draw_access_lists_pending_before_allowed(self):
-        self.repo.request_draw_access(-100, 2, "a" * 22)
-        self.repo.decide_draw_access("a" * 22, "allow")
-        self.repo.request_draw_access(-100, 3, "b" * 22)
-        rows = self.repo.list_active_draw_access(0, 10)
-        self.assertEqual([row["state"] for row in rows], ["pending", "allowed"])
-        with self.assertRaises(ValueError):
-            self.repo.decide_draw_access("b" * 22, "typo")
 
     def test_save_chat_answer_is_idempotent_on_replay(self):
         self.repo.save_message(-100, 1, None, 7, "user", "user", "привет")
@@ -458,40 +428,6 @@ class ServiceRegressions(unittest.IsolatedAsyncioTestCase):
                         )
                     )
                     self.assertTrue(await lore_panel._can_manage(message.chat, 7, 0))
-
-                from sanya.services import image_generation
-
-                provider = SimpleNamespace(
-                    generate=AsyncMock(
-                        side_effect=image_generation.ImageProviderError(500)
-                    )
-                )
-                llm = SimpleNamespace(
-                    rewrite_image_prompt=AsyncMock(return_value="prompt")
-                )
-                draw_message = SimpleNamespace(
-                    chat=SimpleNamespace(id=42, type=ChatType.PRIVATE),
-                    from_user=SimpleNamespace(id=42),
-                    reply=AsyncMock(),
-                    reply_photo=AsyncMock(),
-                )
-                service = image_generation.ImageGeneration(provider, db, llm)
-                self.assertTrue(service.start(draw_message, "трамвай"))
-                await service._task
-                day = datetime.now(timezone.utc).date().isoformat()
-                quota = await db.run(
-                    lambda repo: repo.connection.execute(
-                        "SELECT COUNT(*) FROM image_generation_quota WHERE day_utc = ?",
-                        (day,),
-                    ).fetchone()[0]
-                )
-                user_quota = await db.run(
-                    lambda repo: repo.connection.execute(
-                        "SELECT COUNT(*) FROM image_generation_user_quota WHERE day_utc = ? AND user_id = 42",
-                        (day,),
-                    ).fetchone()[0]
-                )
-                self.assertEqual((quota, user_quota), (0, 0))
 
     async def test_dialogue_notes_clamps_lore_level(self):
         with tempfile.TemporaryDirectory() as root:

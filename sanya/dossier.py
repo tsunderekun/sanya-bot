@@ -9,7 +9,6 @@ from __future__ import annotations
 
 SANYA_FULL_NAME = "Александр Жмышенко"
 SANYA_AGE = 26
-SANYA_CITY = "Питер"
 
 # Compact line appended to prompts; long biography stays in topic lore.
 SANYA_CORE_FACT = f"Полное имя — {SANYA_FULL_NAME}."

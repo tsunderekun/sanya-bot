@@ -157,12 +157,6 @@ from .search import (
 )
 from .stickers import send_sanya_sticker
 from .telegram import keep_typing, send_burst_messages
-from .voice import (
-    PiperVoiceReplies,
-    detail_voice_text,
-    send_voice_reply,
-    voice_text,
-)
 
 
 def automatic_sticker(level: int | None, default: float) -> bool:
@@ -191,7 +185,6 @@ async def process_chat_message(
     is_active: Callable[[], bool] | None = None,
     db: Database,
     llm: Ollama,
-    voice: PiperVoiceReplies | None = None,
     bot_user: types.User | None = None,
 ):
     def active() -> bool:
@@ -272,13 +265,6 @@ async def process_chat_message(
         and not (is_reply_to_bot or is_mentioned or is_called_by_name)
     ):
         return
-
-    if not is_private:
-        await db.run(
-            Repository.register_member_sync_chat,
-            message.chat.id,
-            getattr(message.chat, "title", "") or "",
-        )
 
     # Обработка реплая: добавляем цитату текстового сообщения или стикера, на которое ответили
     reply_quote_prefix = ""
@@ -724,7 +710,6 @@ async def process_chat_message(
                 safe=safe,
                 style=style,
                 settings=settings,
-                voice=voice,
                 lore_allowed=lore_allowed,
                 lore_requested=lore_requested,
                 word_rows=word_rows,
@@ -788,49 +773,10 @@ async def process_chat_message(
     delivered = await send_answer(result, detailed=True) if detailed else []
     if not active():
         return
-    voice_ids = []
-    voice_ready = voice is not None and getattr(voice, "available", True)
-    voice_settings = (
-        await db.run(Repository.get_chat_reply_settings, chat_id)
-        if voice_ready and force_gpu_query and not safe and delivered
-        else settings
-    )
-    if (
-        voice_ready
-        and (lore_allowed or force_gpu_query)
-        and (mode is Mode.CHAT or (mode is Mode.DETAIL and delivered and not lore_question))
-        and not (
-            safe or rofl or insult or recall or suppress_auto_sticker or force_generation
-            or search_context or (message.reply_to_message and not is_reply_to_bot)
-        )
-        and voice_settings.mode == "normal"
-        and voice_settings.voice_chance > 0
-        and (spoken := (detail_voice_text(result) if detailed else voice_text(result)))
-        and random.random() < voice_settings.voice_chance / 100
-    ):
-        audio = await voice.render(spoken)
-        if not active():
-            return
-        latest = await db.run(Repository.get_chat_reply_settings, chat_id)
-        if latest.mode == "safe":
-            return
-        if audio and latest.mode == "normal" and latest.voice_chance:
-            if not active():
-                return
-            voice_ids = await send_voice_reply(
-                bot, chat_id, delivered[0] if detailed else message.message_id, audio
-            )
-            if detailed and voice_ids:
-                if not active():
-                    return
-                # Treat the audio as another part of the text answer for reply history.
-                await db.run(
-                    Repository.save_chat_answer, chat_id, voice_ids, message.message_id,
-                    bot_user.id, "",
-                )
-    sent = delivered if detailed else await send_answer(result, sent_ids=voice_ids)
+    sent = delivered if detailed else await send_answer(result)
     if not active():
         return
+    sticker_sent = False
     sticker_sent = False
     if explicit_sticker and not safe and not suppress_auto_sticker and emoji:
         # The model chose this sticker itself: deliver it at most once, even
@@ -852,7 +798,6 @@ async def process_chat_message(
         and not sent
         and not sticker_sent
         and not reaction_sent
-        and not voice_ids
     ):
         # A typed reply that only carried a sticker/reaction must not vanish
         # when the action could not be delivered.
@@ -863,7 +808,6 @@ async def process_chat_message(
         and mode is Mode.CHAT
         and not suppress_auto_sticker
         and not explicit_sticker
-        and not voice_ids
     ):
         sticker_settings = (
             settings

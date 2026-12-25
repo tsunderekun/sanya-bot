@@ -62,7 +62,6 @@ from .render import (
 )
 from .safe_mode import safe_reply
 from .search import SearchEvidence
-from .voice import PiperVoiceReplies
 
 
 def _chat():
@@ -123,7 +122,6 @@ class _ReplyContext:
     safe: bool
     style: ReplyStyle
     settings: ChatReplySettings
-    voice: PiperVoiceReplies | None
     lore_allowed: bool
     lore_requested: bool
     word_rows: list
@@ -739,7 +737,6 @@ async def _prepare_dialog(
     safe = ctx.safe
     style = ctx.style
     settings = ctx.settings
-    voice = ctx.voice
     lore_allowed = ctx.lore_allowed
     lore_requested = ctx.lore_requested
     insult = ctx.insult
@@ -772,7 +769,6 @@ async def _prepare_dialog(
             mode=mode,
             style=style,
             settings=settings,
-            voice=voice,
             lore_allowed=lore_allowed,
             lore_question=lore_question,
             lore_requested=lore_requested,

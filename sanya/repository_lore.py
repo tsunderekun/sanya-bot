@@ -96,15 +96,6 @@ class LoreMixin:
             self._sync_chat_lore_column(conn, chat_id)
         return deleted
 
-    def delete_chat_lore_entry(
-        self, entry_id: int, chat_id: Optional[int] = None
-    ) -> Optional[Tuple[int, str]]:
-        """Удаляет отдельный факт лора конфы по ID. Возвращает (chat_id, content) при успехе."""
-        res = self.delete_chat_lore_entries([entry_id], chat_id)
-        if res:
-            return res[0][1], res[0][2]
-        return None
-
     def delete_chat_lore_entries(
         self, entry_ids: List[int], chat_id: Optional[int] = None
     ) -> List[Tuple[int, int, str]]:

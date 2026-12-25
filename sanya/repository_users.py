@@ -250,15 +250,6 @@ class UsersMixin:
             )
             return conn.execute(sql, (chat_id, user_id)).rowcount > 0
 
-    def delete_kent_fact_entry(
-        self, entry_id: int, user_id: Optional[int] = None
-    ) -> Optional[Tuple[int, str]]:
-        """Удаляет отдельный факт о кенте по ID. Возвращает (user_id, content) при успехе."""
-        res = self.delete_kent_fact_entries([entry_id], user_id)
-        if res:
-            return res[0][1], res[0][2]
-        return None
-
     def delete_kent_fact_entries(
         self, entry_ids: List[int], user_id: Optional[int] = None
     ) -> List[Tuple[int, int, str]]:
@@ -472,17 +463,6 @@ class UsersMixin:
                     )
                     conn.execute(
                         "DELETE FROM chat_blocked_kents WHERE user_id = ?", (user_id,)
-                    )
-                    conn.execute(
-                        "DELETE FROM chat_members WHERE user_id = ?", (user_id,)
-                    )
-                    conn.execute(
-                        "DELETE FROM image_generation_access WHERE user_id = ?",
-                        (user_id,),
-                    )
-                    conn.execute(
-                        "DELETE FROM image_generation_user_quota WHERE user_id = ?",
-                        (user_id,),
                     )
                     cur_prof = conn.execute(
                         "DELETE FROM user_profiles WHERE user_id = ?", (user_id,)

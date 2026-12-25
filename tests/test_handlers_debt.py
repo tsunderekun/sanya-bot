@@ -9,7 +9,6 @@ from aiogram.exceptions import TelegramAPIError
 from aiogram.types import Chat, ForceReply, Message, User
 
 from sanya.database import Database
-from sanya.handlers import sayby
 from sanya.handlers.help_pages import PAGES, help_page, keyboard
 from sanya.handlers.lore_panel import (
     CHAT_INPUT,
@@ -28,7 +27,6 @@ from sanya.handlers.vocabulary import (
     dictionary_view,
     is_dictionary_reply,
 )
-from sanya.intent import Mode
 from sanya.lore import INITIAL_CHATS_LORE, INITIAL_KENTS_PROFILES
 from sanya.repository import Repository
 
@@ -451,152 +449,6 @@ class LorePanelDebtTests(unittest.IsolatedAsyncioTestCase):
         with self.assertLogs(level="WARNING"):
             query = await self.click("view:0:0")
         query.answer.assert_awaited()
-
-
-class SayByDebtTests(unittest.IsolatedAsyncioTestCase):
-    async def asyncSetUp(self):
-        directory = self.enterContext(tempfile.TemporaryDirectory())
-        self.db = await self.enterAsyncContext(Database(Path(directory) / "sayby.db"))
-        await self.db.run(
-            Repository.set_persona_notes, 123, "Любит пиво", "kent", "Кент"
-        )
-
-    def message(self, *, text="/sayby @kent привет", user_id=42, reply=None):
-        return SimpleNamespace(
-            from_user=SimpleNamespace(id=user_id, is_bot=False),
-            chat=SimpleNamespace(id=-100, type="supergroup"),
-            text=text,
-            caption=None,
-            message_id=1,
-            reply_to_message=reply,
-            reply=AsyncMock(),
-        )
-
-    async def test_askby_generation_error_replies_failure_once(self):
-        message = self.message(text="/askby @kent че как?")
-        llm = SimpleNamespace(
-            generate=AsyncMock(side_effect=RuntimeError("ollama down"))
-        )
-        send = AsyncMock()
-        with (
-            patch.object(sayby, "SAYBY_ALLOWED_IDS", {42}),
-            patch.object(sayby, "send_burst_messages", send),
-            self.assertLogs("sanya.handlers.sayby", "ERROR"),
-        ):
-            await sayby.cmd_askby(message, SimpleNamespace(), self.db, llm)
-            await sayby.wait_pending()
-        send.assert_not_awaited()
-        message.reply.assert_awaited_once()
-        self.assertIn(sayby._ASK_FAILURE, message.reply.await_args.args[0])
-
-    async def test_askby_delivery_error_replies_failure_once(self):
-        message = self.message(text="/askby @kent че как?")
-        llm = SimpleNamespace(generate=AsyncMock(return_value="Ответ"))
-        send = AsyncMock(side_effect=RuntimeError("telegram down"))
-        with (
-            patch.object(sayby, "SAYBY_ALLOWED_IDS", {42}),
-            patch.object(sayby, "send_burst_messages", send),
-            self.assertLogs("sanya.handlers.sayby", "WARNING"),
-        ):
-            await sayby.cmd_askby(message, SimpleNamespace(), self.db, llm)
-            await sayby.wait_pending()
-        send.assert_awaited_once()
-        message.reply.assert_awaited_once()
-        self.assertIn(sayby._ASK_FAILURE, message.reply.await_args.args[0])
-
-    async def test_askby_empty_answer_replies_failure_without_sending(self):
-        message = self.message(text="/askby @kent че как?")
-        llm = SimpleNamespace(generate=AsyncMock(return_value="   "))
-        send = AsyncMock()
-        with (
-            patch.object(sayby, "SAYBY_ALLOWED_IDS", {42}),
-            patch.object(sayby, "send_burst_messages", send),
-        ):
-            await sayby.cmd_askby(message, SimpleNamespace(), self.db, llm)
-            await sayby.wait_pending()
-        send.assert_not_awaited()
-        message.reply.assert_awaited_once()
-        self.assertIn(sayby._ASK_FAILURE, message.reply.await_args.args[0])
-
-    async def test_askby_downgrades_code_and_prompt_to_chat(self):
-        for mode in (Mode.CODE, Mode.PROMPT):
-            message = self.message(text="/askby @kent напиши код")
-            llm = SimpleNamespace(generate=AsyncMock(return_value="Ответ"))
-            send = AsyncMock()
-            with (
-                patch.object(sayby, "SAYBY_ALLOWED_IDS", {42}),
-                patch.object(sayby, "classify_intent", return_value=mode),
-                patch.object(
-                    sayby,
-                    "build_system_prompt",
-                    wraps=sayby.build_system_prompt,
-                ) as build,
-                patch.object(sayby, "send_burst_messages", send),
-            ):
-                await sayby.cmd_askby(message, SimpleNamespace(), self.db, llm)
-                await sayby.wait_pending()
-            self.assertIs(build.call_args.args[0], Mode.CHAT)
-            self.assertIs(llm.generate.await_args.kwargs["is_detailed_request"], False)
-            self.assertIs(send.await_args.kwargs["is_detailed"], False)
-
-    async def test_askby_reply_branch_uses_text_caption_and_author(self):
-        reply = SimpleNamespace(text="Как дела?", caption=None, from_user=None)
-        message = self.message(text="/askby @kent", reply=reply)
-        llm = SimpleNamespace(generate=AsyncMock(return_value="Ответ"))
-        with (
-            patch.object(sayby, "SAYBY_ALLOWED_IDS", {42}),
-            patch.object(sayby, "send_burst_messages", AsyncMock()),
-        ):
-            await sayby.cmd_askby(message, SimpleNamespace(), self.db, llm)
-            await sayby.wait_pending()
-        self.assertEqual(llm.generate.await_args.args[0][0]["content"], "Как дела?")
-
-        reply = SimpleNamespace(text=None, caption="Из подписи", from_user=None)
-        message = self.message(text="/askby @kent", reply=reply)
-        llm.generate.reset_mock()
-        with (
-            patch.object(sayby, "SAYBY_ALLOWED_IDS", {42}),
-            patch.object(sayby, "send_burst_messages", AsyncMock()),
-        ):
-            await sayby.cmd_askby(message, SimpleNamespace(), self.db, llm)
-            await sayby.wait_pending()
-        self.assertEqual(llm.generate.await_args.args[0][0]["content"], "Из подписи")
-
-        reply = SimpleNamespace(
-            text="Чужое",
-            caption=None,
-            from_user=SimpleNamespace(id=999, username=None, first_name=None),
-        )
-        message = self.message(text="/askby @kent", reply=reply)
-        llm.generate.reset_mock()
-        with (
-            patch.object(sayby, "SAYBY_ALLOWED_IDS", {42}),
-            patch.object(sayby, "send_burst_messages", AsyncMock()),
-        ):
-            await sayby.cmd_askby(message, SimpleNamespace(), self.db, llm)
-            await sayby.wait_pending()
-        llm.generate.assert_not_awaited()
-        self.assertIn("Что спросить", message.reply.await_args.args[0])
-
-    async def test_sayby_escapes_name_and_answer_html(self):
-        await self.db.run(
-            Repository.set_persona_notes,
-            123,
-            "Лор",
-            "kent",
-            '<Кент & "Ко">',
-        )
-        message = self.message(text="/sayby @kent привет")
-        llm = SimpleNamespace(generate=AsyncMock(return_value="1 < 2 & 3 > 2"))
-        with patch.object(sayby, "SAYBY_ALLOWED_IDS", {42}):
-            await sayby.cmd_sayby(message, self.db, llm)
-            await sayby.wait_pending()
-        reply = message.reply.await_args
-        self.assertEqual(reply.kwargs["parse_mode"], "HTML")
-        self.assertIn("&lt;Кент &amp; &quot;Ко&quot;&gt;", reply.args[0])
-        self.assertIn("1 &lt; 2 &amp; 3 &gt; 2", reply.args[0])
-        self.assertIn("tg://user?id=123", reply.args[0])
-        self.assertNotIn("<Кент", reply.args[0])
 
 
 if __name__ == "__main__":

@@ -41,7 +41,6 @@ def _directive_context(**overrides):
         mode=Mode.CHAT,
         style=ReplyStyle(),
         settings=ChatReplySettings(),
-        voice=None,
         lore_allowed=True,
         lore_question=False,
         lore_requested=False,

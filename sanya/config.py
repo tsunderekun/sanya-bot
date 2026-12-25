@@ -95,24 +95,9 @@ MEME_DONOR_CHANNEL_IDS = {
 }
 TESSERACT_CMD = os.getenv("TESSERACT_CMD", "tesseract").strip() or "tesseract"
 OCR_ENABLED = _bool_env("OCR_ENABLED", "true")
-PIPER_MODEL_PATH = (os.getenv("PIPER_MODEL_PATH") or "").strip()
 
 BOT_TOKEN = (os.getenv("TELEGRAM_BOT_TOKEN") or "").strip()
 
-# MTProto member worker (Telethon). The HTTP Bot API cannot list group members,
-# so a separate worker builds a cached roster for /all.
-TELEGRAM_API_ID = _safe_convert(os.getenv("TELEGRAM_API_ID") or os.getenv("API_ID") or "0", 0, int)
-TELEGRAM_API_HASH = (
-    os.getenv("TELEGRAM_API_HASH") or os.getenv("API_HASH") or ""
-).strip()
-MEMBER_SYNC_INTERVAL = max(60, _int_env("MEMBER_SYNC_INTERVAL", 900))
-MEMBER_SYNC_RETRY = max(30, _int_env("MEMBER_SYNC_RETRY", 300))
-MEMBER_WORKER_POLL = max(5, _int_env("MEMBER_WORKER_POLL", 30))
-MEMBER_SYNC_BATCH = max(1, _int_env("MEMBER_SYNC_BATCH", 3))
-MEMBER_SESSION_PATH = _path_env(
-    "MEMBER_SESSION_PATH",
-    str(Path.home() / ".local" / "state" / "sanya-bot" / "member_worker"),
-)
 OPENAI_BASE_URL = (os.getenv("OPENAI_BASE_URL") or "").strip() or "http://localhost:11434"
 MODEL_NAME = (os.getenv("MODEL_NAME") or "").strip() or "sanya:latest"
 VISION_MODEL_NAME = (os.getenv("VISION_MODEL_NAME") or "").strip() or "moondream:latest"
@@ -176,7 +161,6 @@ DB_PATH = str(
 )
 ORIGINAL_SANYA_ID = _int_env("ORIGINAL_SANYA_ID", 368426071)
 ADMIN_IDS: Set[int] = _id_set("ADMIN_IDS", f"302072457,{ORIGINAL_SANYA_ID}")
-SAYBY_ALLOWED_IDS: Set[int] = _id_set("SAYBY_ALLOWED_IDS", "302072457")
 MODEL_SWITCH_ALLOWED_IDS: Set[int] = _id_set(
     "MODEL_SWITCH_ALLOWED_IDS", "302072457"
 )

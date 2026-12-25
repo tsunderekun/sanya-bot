@@ -13,7 +13,6 @@ from ..prompts import GROUP_CHAT_GUIDANCE, HANDLE_NAME_GUIDANCE, build_system_pr
 from ..reply_style import ChatReplySettings, ReplyStyle
 from .render import Mode
 from .safe_mode import SAFE_VOICE
-from .voice import PiperVoiceReplies
 
 _CODE_ONLY = re.compile(
     r"\b(?:только\s+код|без\s+(?:пояснений|вступления|комментариев\s+вне\s+кода)|"
@@ -141,7 +140,6 @@ class _DirectiveContext:
     mode: Mode
     style: ReplyStyle
     settings: ChatReplySettings
-    voice: PiperVoiceReplies | None
     lore_allowed: bool
     lore_question: bool
     lore_requested: bool
@@ -171,12 +169,8 @@ def _build_directives(ctx: _DirectiveContext) -> tuple[str, bool, bool]:
     safe = ctx.safe
     mode = ctx.mode
     style = ctx.style
-    settings = ctx.settings
-    voice = ctx.voice
-    lore_allowed = ctx.lore_allowed
     lore_question = ctx.lore_question
     lore_requested = ctx.lore_requested
-    search_query = ctx.search_query
     recall = ctx.recall
     insult = ctx.insult
     is_proactive = ctx.is_proactive
@@ -385,19 +379,6 @@ def _build_directives(ctx: _DirectiveContext) -> tuple[str, bool, bool]:
         if safe:
             system_prompt += " " + SAFE_VOICE
     else:
-        if (
-            voice is not None
-            and getattr(voice, "available", True)
-            and mode is Mode.DETAIL
-            and lore_allowed
-            and settings.mode == "normal"
-            and settings.voice_chance > 0
-            and not (safe or lore_question or recall or search_query)
-        ):
-            directives.append(
-                "Заверши разбор отдельным абзацем «Итог:» до 360 символов. "
-                "Кратко повтори главный вывод и важную оговорку, без новых фактов."
-            )
         system_prompt = build_system_prompt(
             mode,
             query_text,

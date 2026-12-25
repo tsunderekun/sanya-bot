@@ -26,15 +26,14 @@ result.json
 !scripts/eval/cases_dialogue_v1.jsonl
 
 # Temporary & test files
-1
 scratch/
 artifacts/
 /data/sloiper/
-test_*.py
+/test_*.py
 !tests/test_*.py
-match_*.py
-check_*.py
-extract_*.py
+/match_*.py
+/check_*.py
+/extract_*.py
 
 # Agent handoff & review notes
 *HANDOFF*.md

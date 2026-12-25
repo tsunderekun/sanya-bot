@@ -113,7 +113,7 @@ def setup_models(ollama_running, existing_models):
     print("[4/6] Настройка нейросетевых моделей...")
     if not ollama_running:
         print("      Пропуск настройки моделей (Ollama не запущена).")
-        print("      Позже вы сможете собрать модель командой: ollama create sanya -f Modelfile\n")
+        print("      Позже вы сможете собрать модель командой: ollama create sanya -f Modelfile.generated\n")
         return
 
     has_sanya = any("sanya" in m.lower() for m in existing_models)

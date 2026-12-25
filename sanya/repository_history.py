@@ -16,14 +16,6 @@ class HistoryMixin:
             (chat_id, user_id),
         ).fetchone()[0]
 
-    def list_chat_speakers(self, chat_id: int) -> list[int]:
-        rows = self.connection.execute(
-            "SELECT DISTINCT user_id FROM messages "
-            "WHERE chat_id = ? AND role = 'user' AND user_id > 0 ORDER BY user_id",
-            (chat_id,),
-        )
-        return [row[0] for row in rows]
-
     def save_message(
         self,
         chat_id: int,
@@ -423,18 +415,3 @@ class HistoryMixin:
                 "WHERE processed_at < datetime('now', ?)",
                 (cutoff,),
             ).rowcount
-
-    def prune_old_messages(self, chat_id: int, keep_last: int = 250):
-        try:
-            with self.connection as conn:
-                conn.execute(
-                    """
-                    DELETE FROM messages
-                    WHERE chat_id = ? AND id <= (
-                        SELECT id FROM messages WHERE chat_id = ? ORDER BY id DESC LIMIT 1 OFFSET ?
-                    )
-                """,
-                    (chat_id, chat_id, keep_last),
-                )
-        except Exception as e:
-            logger.error(f"Ошибка обрезки старых сообщений: {e}")

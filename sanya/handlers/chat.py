@@ -148,12 +148,6 @@ async def handle_message(
         reply_to_id = (
             message.reply_to_message.message_id if message.reply_to_message else None
         )
-        if message.chat.type in (ChatType.GROUP, ChatType.SUPERGROUP):
-            await db.run(
-                Repository.register_member_sync_chat,
-                message.chat.id,
-                getattr(message.chat, "title", "") or "",
-            )
         saved = await db.run(
             Repository.save_message,
             message.chat.id,

@@ -2,7 +2,6 @@ import asyncio
 import logging
 import os
 from functools import partial
-from pathlib import Path
 
 import httpx
 from aiogram import Bot, Dispatcher
@@ -26,7 +25,6 @@ from .config import (
     MODEL_NAME,
     MODEL_OVERRIDE_PATH,
     OPENAI_BASE_URL,
-    PIPER_MODEL_PATH,
     PROCESSED_MESSAGES_TTL_DAYS,
     SEARCH_ENGINE,
     SEARXNG_URL,
@@ -45,13 +43,11 @@ from .handlers import (
     memory,
     mention_all,
     model_switch,
-    sayby,
     stickers,
 )
 from .llm import Ollama
 from .repository import Repository
 from .services.chat import process_chat_message
-from .services.image_generation import FluxClient, ImageGeneration
 from .services.queue import (
     QUEUED_REQUEST_MAX_AGE_HOURS,
     QUEUED_REQUESTS_KEEP_DAYS,
@@ -60,7 +56,6 @@ from .services.queue import (
 from .services.retention import prune_all_chats
 from .services.search import lookup_search_evidence
 from .services.stickers import sync_sticker_packs
-from .services.voice import PiperVoiceReplies
 
 SHUTDOWN_DRAIN_TIMEOUT_SECONDS = 30.0
 
@@ -81,7 +76,6 @@ def build_dispatcher() -> Dispatcher:
         stickers.make_router(),
         mention_all.make_router(),
         model_switch.make_router(),
-        sayby.make_router(),
         chat.make_router(),
     )
     return dp
@@ -190,29 +184,12 @@ async def main():
                 )
         if override:
             llm.set_model(override)
-        image_generation = None
-        if os.getenv("IMAGE_GENERATION_ENABLED", "") == "1":
-            try:
-                flux = FluxClient(
-                    client,
-                    os.getenv("CLOUDFLARE_ACCOUNT_ID", "").strip(),
-                    os.getenv("CLOUDFLARE_API_TOKEN", "").strip(),
-                )
-                image_generation = ImageGeneration(flux, db, llm)
-            except ValueError:
-                logging.warning("Image generation disabled: invalid Workers AI configuration")
         requests = RequestQueue(
             search=lookup_search_evidence if ENABLE_WEB_SEARCH else None,
             db=db,
         )
         meme_precache = memes.MemePrecache()
-        voice = PiperVoiceReplies(Path(PIPER_MODEL_PATH)) if PIPER_MODEL_PATH else None
-        if voice is not None and not voice.available:
-            logging.warning(
-                "Голосовые отключены: нет piper/onnxruntime/ffmpeg или файла модели"
-            )
-            voice = None
-        process = partial(process_chat_message, bot=bot, db=db, llm=llm, voice=voice)
+        process = partial(process_chat_message, bot=bot, db=db, llm=llm)
         worker = asyncio.create_task(requests.work(process))
         # Восстановленные задания должны встать в очередь до приёма новых.
         try:
@@ -230,7 +207,6 @@ async def main():
                 llm=llm,
                 requests=requests,
                 meme_precache=meme_precache,
-                image_generation=image_generation,
             )
         finally:
             if not await requests.drain(timeout=SHUTDOWN_DRAIN_TIMEOUT_SECONDS):
@@ -239,15 +215,12 @@ async def main():
                 )
             await asyncio.gather(
                 mention_all.wait_pending(SHUTDOWN_DRAIN_TIMEOUT_SECONDS),
-                sayby.wait_pending(SHUTDOWN_DRAIN_TIMEOUT_SECONDS),
                 return_exceptions=True,
             )
             await requests.flush_persist()
             worker.cancel()
             sync.cancel()
             maintenance.cancel()
-            if image_generation is not None:
-                await image_generation.close()
             await asyncio.gather(
                 worker,
                 sync,
