@@ -165,12 +165,14 @@ git push origin main
 
 ## 6. Ollama, модели и eval
 
-- Прод-модель с 2026-12-25: `gemma4:26b-a4b-it-qat` через
-  `model_override` (`~/.local/state/sanya-bot/model_override`), `ENABLE_THINKING=false`.
-  `.env`/`MODEL_NAME` пока `sanya-llmfan46-heretic:q4` — это запасной вариант
-  для отката и подстановки, если override отсутствует. Бэкап override:
-  `model_override.bak-20261225T140730`. Gemma 26B на 6 ГБ VRAM идёт с
-  офлоадом (CPU/GPU), тёплая задержка ~3.6 с p50 / 15 с p95.
+- Прод-модель с 2026-12-25: `huihui_ai/gemma-4-abliterated:26b` (Gemma 4
+  26B-A4B, Q4_K_M, abliterated) через `model_override`
+  (`~/.local/state/sanya-bot/model_override`), `ENABLE_THINKING=false`.
+  `.env`/`MODEL_NAME` пока `sanya-llmfan46-heretic:q4` — запасной вариант
+  для отката и подстановки, если override отсутствует. Бэкап override с
+  QAT-версией: `model_override.bak-20261225T143616`; ещё раньше
+  `model_override.bak-20261225T140730` (heretic). Gemma 26B на 6 ГБ VRAM
+  идёт с офлоадом (CPU/GPU), тёплая задержка ~4.2 с p50.
 - `heretic` в Ollama не поддерживает thinking (HTTP 400); политика
   `always/auto` к нему неприменима.
 - Модель на сервере: `ollama` на `127.0.0.1:11434`; для eval поднимаем туннель:
@@ -229,8 +231,9 @@ ssh -i ~/.ssh/sanya-server -N -L 11435:127.0.0.1:11434 kunetska@192.168.1.106 &
 
 ## 8. Текущее состояние (2026-12-23)
 
-- Прод: `gemma4:26b-a4b-it-qat` через `model_override` (с 2026-12-25);
-  `.env`/`MODEL_NAME` остаётся `sanya-llmfan46-heretic:q4` как откат;
+- Прод: `huihui_ai/gemma-4-abliterated:26b` через `model_override`
+  (с 2026-12-25); `.env`/`MODEL_NAME` остаётся `sanya-llmfan46-heretic:q4`
+  как откат; `gemma4:26b-a4b-it-qat` установлена как альтернатива;
   `ENABLE_THINKING=false`, `STYLE_PROFILE=0`. `NUM_PREDICT_CHAT=1024`,
   Ollama обновлена до 0.40.26.
 - Досье Сани вынесено в `sanya/dossier.py` (публичные факты, темы, мемы;

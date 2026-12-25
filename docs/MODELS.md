@@ -210,3 +210,10 @@
   откат — вернуть `sanya-llmfan46-heretic:q4` в override и перезапустить
   `sanya-bot`. Gemma прогрета с `num_ctx=16384`, `keep_alive=-1`; на 6 ГБ
   VRAM идёт офлоад (9%/91% CPU/GPU).
+- **Обновление (2026-12-25 14:36 MSK):** `huihui_ai/gemma-4-abliterated:26b`
+  против QAT на 16 репликах первого слепого набора выиграла **13:3**
+  (отчёты `blind_huihui26b.json`, `pair_sheet_v1.json`, `pair_map_v1.json`),
+  скорость сопоставима (p50 ~4.2 с против ~3.6 с). Прод переключён на
+  `huihui_ai/gemma-4-abliterated:26b` через `model_override`; бэкап
+  QAT-override: `model_override.bak-20261225T143616`. QAT и heretic остаются
+  установленными для отката. На 6 ГБ VRAM офлоад 16%/84% CPU/GPU.
